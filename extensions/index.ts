@@ -1350,6 +1350,7 @@ interface PendingConfig {
 	defaultModel?: string;
 	defaultThinking?: ThinkingTier;
 	turnTimeoutMin?: number;
+	inactivityTimeoutMin?: number;
 	askTool?: boolean;
 	webTools?: boolean;
 	bridgeTools?: BridgeTools;
@@ -1397,7 +1398,7 @@ function statusText(ctx: AgyCommandCtx): string {
 		`  sessions:      ${ctx.store.size} bound`,
 		`  config:        ${configPath()}`,
 		"",
-		"Subcommands: /agy auth, /agy auth-manual, /agy engine stream-json|acp, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy ask on|off, /agy model <alias>, /agy thinking low|medium|high|xhigh, /agy agent <name|off>, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none, /agy tools [hide|show <name>|reset], /agy web on|off, /agy digest on|off, /agy system-prompt on|off, /agy steps inline|cards, /agy timeout <1-1440|off>, /agy patch-cleanup, /agy clear, /agy doctor",
+		"Subcommands: /agy auth, /agy auth-manual, /agy engine stream-json|acp, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy ask on|off, /agy model <alias>, /agy thinking low|medium|high|xhigh, /agy agent <name|off>, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none, /agy tools [hide|show <name>|reset], /agy web on|off, /agy digest on|off, /agy system-prompt on|off, /agy steps inline|cards, /agy timeout <1-1440|off>, /agy inactivity <1-1440|off>, /agy patch-cleanup, /agy clear, /agy doctor",
 	].join("\n");
 }
 
@@ -1419,7 +1420,7 @@ function currentConversationId(ctx: AgyCommandCtx, cmdCtx: ExtensionCommandConte
 function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 	pi.registerCommand("agy", {
 		description:
-			"Antigravity provider: doctor (health + settings), settings picker, clear sessions. Usage: /agy [doctor|auth|auth-manual|engine stream-json|acp|mode plan|accept-edits|readonly on|off|permissions on|off|ask on|off|model <alias>|thinking low|medium|high|xhigh|agent <name|off>|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|web on|off|digest on|off|system-prompt on|off|steps inline|cards|timeout <1-1440|off>|patch-cleanup|clear]",
+			"Antigravity provider: doctor (health + settings), settings picker, clear sessions. Usage: /agy [doctor|auth|auth-manual|engine stream-json|acp|mode plan|accept-edits|readonly on|off|permissions on|off|ask on|off|model <alias>|thinking low|medium|high|xhigh|agent <name|off>|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|web on|off|digest on|off|system-prompt on|off|steps inline|cards|timeout <1-1440|off>|inactivity <1-1440|off>|patch-cleanup|clear]",
 		handler: async (args, cmdCtx: ExtensionCommandContext) => {
 			const ui = cmdCtx.ui;
 			if (ui) ctx.setActiveUi(ui);
@@ -1477,8 +1478,32 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				saveConfig({ turnTimeoutMin: parsed });
 				ui?.notify(
 					parsed === 0
-						? `Turn time cap disabled. The inactivity stall guard (${live.inactivityTimeoutMin}m silence) still applies.`
+						? `Turn time cap disabled. The inactivity stall guard (${live.inactivityTimeoutMin === 0 ? "off" : `${live.inactivityTimeoutMin}m silence`}) still applies.`
 						: `Turn time cap set to ${parsed}m. Takes effect next turn.`,
+					"info",
+				);
+				return;
+			}
+			if (sub === "inactivity") {
+				const live = loadConfig();
+				const cur = live.inactivityTimeoutMin;
+				if (!val) {
+					ui?.notify(
+						`Inactivity stall cap: ${cur === 0 ? "off (no stall guard)" : `${cur}m`}. Usage: /agy inactivity <1-${MAX_TURN_CAP_MIN}|off>. Default: 5m.`,
+						"info",
+					);
+					return;
+				}
+				const parsed = val === "off" ? 0 : parseCapMinutes(val, Number.NaN);
+				if (Number.isNaN(parsed)) {
+					ui?.notify(`Invalid inactivity cap "${val}". Use 1-${MAX_TURN_CAP_MIN} minutes, or off/0 to disable.`, "error");
+					return;
+				}
+				saveConfig({ inactivityTimeoutMin: parsed });
+				ui?.notify(
+					parsed === 0
+						? "Inactivity stall cap disabled. Takes effect next turn."
+						: `Inactivity stall cap set to ${parsed}m. Takes effect next turn.`,
 					"info",
 				);
 				return;
@@ -2076,6 +2101,14 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			values: ["0", "1", "5", "10", "15", "30", "60", "120", "360", "720", "1440"],
 		},
 		{
+			id: "inactivity-cap",
+			label: "Inactivity stall cap",
+			description:
+				"Minutes of silence before the bridge kills a turn as stalled. Default: 5. 0 disables; 1-1440 enables. Free type via /agy inactivity <minutes|off> or config.json. Takes effect next turn.",
+			currentValue: String(config.inactivityTimeoutMin),
+			values: ["0", "5", "10", "15", "30", "60"],
+		},
+		{
 			id: "digest",
 			label: "Context digest",
 			description:
@@ -2178,6 +2211,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			pending.digest !== undefined ? `digest=${next.digest ? "on" : "off"}` : null,
 			pending.systemPrompt !== undefined ? `system-prompt=${next.systemPrompt ? "on" : "off"}` : null,
 			pending.turnTimeoutMin !== undefined ? `turn cap=${next.turnTimeoutMin === 0 ? "off" : `${next.turnTimeoutMin}m`}` : null,
+			pending.inactivityTimeoutMin !== undefined ? `inactivity cap=${next.inactivityTimeoutMin === 0 ? "off" : `${next.inactivityTimeoutMin}m`}` : null,
 			pending.acp?.sessionTimeoutMs !== undefined ? `ACP session timeout=${next.acp.sessionTimeoutMs}ms` : null,
 			pending.acp?.sessionRetryOnTimeout !== undefined
 				? `ACP session/new retry=${next.acp.sessionRetryOnTimeout ? "on" : "off"}`

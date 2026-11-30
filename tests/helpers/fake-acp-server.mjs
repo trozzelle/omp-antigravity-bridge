@@ -455,6 +455,24 @@ async function streamPrompt() {
   streaming = true;
   promptCount += 1;
   if (scenario === "slow") return; // never emits, never completes
+  if (scenario === "thought-hang" || scenario === "text-hang") {
+    // Model streams thinking (then optionally text) and goes silent while
+    // buffering a large tool call or stalling mid-prose.
+    notifyThoughtChunk("Planning a large kernel write...");
+    if (scenario === "text-hang") notifyChunk("Starting prose output...");
+    const completeMs = Number(process.env.ACP_FAKE_COMPLETE_MS || "0");
+    if (completeMs > 0) {
+      const t = setTimeout(() => {
+        notifyChunk("Done writing file.");
+        if (pendingPromptId !== null) {
+          result(pendingPromptId, { stopReason: "end_turn" });
+          pendingPromptId = null;
+        }
+      }, completeMs);
+      timers.push(t);
+    }
+    return;
+  }
   if (scenario === "tool-hang") {
     // A native tool (long foreground run_command) opens and never reports
     // back: agy sends no frames while the tool runs.

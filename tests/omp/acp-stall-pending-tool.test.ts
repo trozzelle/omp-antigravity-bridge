@@ -241,4 +241,30 @@ describe("ACP idle stall with a native tool in flight", () => {
 		assert.match(outcome.response ?? "", /Background work finished/);
 		assert.ok(!events.includes("stall"));
 	}, 15_000);
+
+	test("silence after agent_thought_chunk (buffered large tool call) defers up to the cap and lets the turn finish", async () => {
+		const { outcome, elapsed, events } = await runSilent("thought-hang", 2_000, {
+			ACP_FAKE_COMPLETE_MS: "800",
+		});
+		assert.equal(outcome.status, "OK", `expected OK, got ${outcome.status}: ${outcome.error}`);
+		assert.match(outcome.response ?? "", /Done writing file/);
+		assert.ok(elapsed >= 700, `finished too early (${elapsed}ms)`);
+		assert.ok(events.includes("stall-deferred"));
+		assert.ok(!events.includes("stall"));
+	}, 15_000);
+
+	test("silence after agent_thought_chunk still stalls at the cap, while silence after text stalls at the idle window", async () => {
+		const [thoughtCap, textStall] = await Promise.all([
+			runSilent("thought-hang", 1_500),
+			runSilent("text-hang", 2_500),
+		]);
+		assert.equal(thoughtCap.outcome.status, "ERROR");
+		assert.ok(thoughtCap.elapsed >= 1_400, `thought-hang stalled early after ${thoughtCap.elapsed}ms`);
+		assert.ok(thoughtCap.events.includes("stall-deferred"));
+		assert.ok(thoughtCap.events.includes("stall"));
+
+		assert.equal(textStall.outcome.status, "ERROR");
+		assert.ok(textStall.elapsed < 2_200, `text-hang unexpectedly deferred (${textStall.elapsed}ms)`);
+		assert.ok(!textStall.events.includes("stall-deferred"));
+	}, 15_000);
 });

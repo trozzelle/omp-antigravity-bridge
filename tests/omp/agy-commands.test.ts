@@ -181,6 +181,38 @@ describe("/agy settings on OMP 19.2", () => {
 		expect(savedConfig).toEqual({ engine: "acp" });
 		expect(notes.some(note => note.message.startsWith("Saved:"))).toBe(false);
 	});
+
+	it("exposes Inactivity stall cap in /agy settings and saves confirmed changes", async () => {
+		const { notes, savedConfig } = await runSettings(["Inactivity stall cap", undefined, "Save changes"]);
+		expect(savedConfig.inactivityTimeoutMin).toBe(10);
+		expect(notes.some(note => note.message === "Saved: inactivity cap=10m")).toBe(true);
+	});
+
+	it("supports /agy inactivity <1-1440|off> subcommand", async () => {
+		const notes: Array<{ message: string; level: string }> = [];
+		const agy = await loadAgyCommand();
+		const ctx = {
+			mode: "tui",
+			hasUI: true,
+			cwd: root,
+			ui: { notify: (message: string, level: string) => notes.push({ message, level }) },
+			sessionManager: { getSessionId: () => SESSION_ID, getEntries: () => [] },
+		};
+		await agy("inactivity", ctx);
+		expect(notes.at(-1)?.message).toContain("Inactivity stall cap: 5m");
+
+		await agy("inactivity 15", ctx);
+		expect(JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8")).inactivityTimeoutMin).toBe(15);
+		expect(notes.at(-1)?.message).toContain("15m");
+
+		await agy("inactivity off", ctx);
+		expect(JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8")).inactivityTimeoutMin).toBe(0);
+		expect(notes.at(-1)?.message).toContain("disabled");
+
+		await agy("inactivity nope", ctx);
+		expect(notes.at(-1)?.level).toBe("error");
+		expect(JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8")).inactivityTimeoutMin).toBe(0);
+	});
 });
 
 describe("/agy tasks tail", () => {
