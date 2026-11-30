@@ -16,13 +16,17 @@ afterEach(() => {
 	for (const fn of cleanups.splice(0)) fn();
 });
 
-async function runSilent(scenario: string, pendingToolStallCapMs?: number) {
+async function runSilent(
+	scenario: string,
+	pendingToolStallCapMs?: number,
+	extraEnv?: Record<string, string>,
+) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-stall-"));
 	const events: string[] = [];
 	const driver = new AcpDriver({
 		bin: process.execPath,
 		binArgs: [FAKE_SERVER],
-		extraEnv: { ACP_FAKE_SCENARIO: scenario, ACP_FAKE_LOG: path.join(dir, "log.jsonl") },
+		extraEnv: { ACP_FAKE_SCENARIO: scenario, ACP_FAKE_LOG: path.join(dir, "log.jsonl"), ...extraEnv },
 		pendingToolStallCapMs,
 		log: (msg) => events.push(msg),
 	});
@@ -68,4 +72,81 @@ describe("ACP idle stall with a native tool in flight", () => {
 		assert.ok(events.includes("stall-deferred"), "the deferral must be logged");
 		assert.ok(events.includes("stall"));
 	}, 15_000);
+
+	test("completed invoke_subagent defers the stall up to the cap and lets the turn finish", async () => {
+		const steps = [{ name: "invoke_subagent", args: { TypeName: "research", Role: "Architect" } }];
+		const { outcome, elapsed, events } = await runSilent("async-tool-hang", 2_000, {
+			ACP_FAKE_STEPS: JSON.stringify(steps),
+			ACP_FAKE_COMPLETE_MS: "800",
+		});
+		assert.equal(outcome.status, "OK");
+		assert.match(outcome.response ?? "", /Background work finished/);
+		assert.ok(elapsed >= 700, `finished too early (${elapsed}ms)`);
+		assert.ok(events.includes("stall-deferred"), "the deferral must be logged");
+		assert.ok(!events.includes("stall"));
+	}, 15_000);
+
+	test("completed invoke_subagent still stalls once the silence cap is reached", async () => {
+		const steps = [{ name: "invoke_subagent", args: { TypeName: "self", Role: "Worker" } }];
+		const { outcome, elapsed, events } = await runSilent("async-tool-hang", 1_500, {
+			ACP_FAKE_STEPS: JSON.stringify(steps),
+		});
+		assert.equal(outcome.status, "ERROR");
+		assert.match(outcome.error ?? "", /stalled/);
+		assert.ok(elapsed >= 1_400, `stall fired after ${elapsed}ms, before the cap`);
+		assert.ok(events.includes("stall-deferred"));
+		assert.ok(events.includes("stall"));
+	}, 15_000);
+
+	test("completed send_message, swarm add, backgrounded run_command, and active manage_subagents list defer the stall", async () => {
+		const cases = [
+			{ name: "send_message", args: { Recipient: "sub-1", Message: "continue" } },
+			{ name: "swarm", args: { action: "add", name: "worker-1", brief: "do work" } },
+			{
+				name: "run_command",
+				args: { CommandLine: "rsync ...", WaitMsBeforeAsync: 5000 },
+				output: "Tool is running as a background task with task id: conv/task-1",
+			},
+			{
+				name: "manage_subagents",
+				args: { Action: "list" },
+				output: "You have 1 active subagent(s):\n[{\"role\":\"Worker\",\"state\":\"working\"}]",
+			},
+		];
+		await Promise.all(
+			cases.map(async (step) => {
+				const { outcome, elapsed, events } = await runSilent("async-tool-hang", 1_500, {
+					ACP_FAKE_STEPS: JSON.stringify([step]),
+				});
+				assert.equal(outcome.status, "ERROR");
+				assert.ok(elapsed >= 1_400, `${step.name} stalled early after ${elapsed}ms`);
+				assert.ok(events.includes("stall-deferred"), `${step.name} should defer stall`);
+			}),
+		);
+	}, 20_000);
+
+	test("synchronous tools, idle list/status, failed launches, MCP tools, and kill_all do not defer the stall", async () => {
+		const cases = [
+			[{ name: "run_command", args: { CommandLine: "echo hi", WaitMsBeforeAsync: 5000 }, output: "Command exited with code 0.\nhi" }],
+			[{ name: "swarm", args: { action: "status" }, output: "no workers" }],
+			[{ name: "manage_subagents", args: { Action: "list" }, output: "You have 0 active subagent(s)." }],
+			[{ name: "invoke_subagent", args: { TypeName: "self" }, status: "failed" }],
+			[{ name: "invoke_subagent", args: { TypeName: "self" }, mcpServer: "pi-bridge" }],
+			[
+				{ name: "invoke_subagent", args: { TypeName: "self" } },
+				{ name: "manage_subagents", args: { Action: "kill_all" } },
+			],
+		];
+		await Promise.all(
+			cases.map(async (steps) => {
+				const { outcome, elapsed, events } = await runSilent("async-tool-hang", 1_500, {
+					ACP_FAKE_STEPS: JSON.stringify(steps),
+				});
+				assert.equal(outcome.status, "ERROR");
+				assert.match(outcome.error ?? "", /stalled/);
+				assert.ok(elapsed < 1_400, `${JSON.stringify(steps)} unexpectedly deferred (${elapsed}ms)`);
+				assert.ok(!events.includes("stall-deferred"), `${JSON.stringify(steps)} must not log stall-deferred`);
+			}),
+		);
+	}, 20_000);
 });

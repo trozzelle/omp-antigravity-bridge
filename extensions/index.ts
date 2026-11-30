@@ -209,9 +209,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		let text: string;
 		if (event === "round-trip-fail") {
 			text = `Bridge tool call failed: ${String(d.name ?? "tool")} (${String(d.reason ?? "unknown")})`;
-		} else if (event.startsWith("stall:")) {
+		} else if (event === "stall" || event.startsWith("stall:")) {
 			text = "Antigravity stalled with no output; the turn was stopped";
-		} else if (event.startsWith("timeout:")) {
+		} else if (event === "timeout" || event.startsWith("timeout:")) {
 			text = "Antigravity turn timed out";
 		} else if (event.startsWith("exit:") && event !== "exit:0") {
 			text = "Antigravity process exited unexpectedly";
