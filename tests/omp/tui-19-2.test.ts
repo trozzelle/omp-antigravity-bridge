@@ -181,6 +181,38 @@ describe("OMP settings menu", () => {
 		expect(run.changes).toEqual([["turn-cap", "1"]]);
 		expect(run.resolved).toBe("engine");
 	});
+
+	it("leaves caller-owned rows unmodified on Discard changes and terminates if the UI keeps returning undefined", async () => {
+		const rows = [{ id: "turn-cap", label: "Turn time cap", currentValue: "0", values: ["0", "1", "5"] }];
+		const discardAnswers: Array<string | undefined> = ["Turn time cap", undefined, "Discard changes"];
+		const discardUi = {
+			select: async (_title: string, options: SelectOption[]) => {
+				const answer = discardAnswers.shift();
+				return answer === undefined ? undefined : options.find((o) => o.label.startsWith(answer))?.label;
+			},
+		};
+		await ompSettingsMenu(discardUi, { title: "t", subtitle: "", rows, onChange: () => {} });
+		expect(rows[0]!.currentValue).toBe("0");
+
+		// A torn-down UI returning undefined forever after an edit must not spin forever.
+		let calls = 0;
+		const deadUi = {
+			select: async (_title: string, options: SelectOption[]) => {
+				calls += 1;
+				return calls === 1 ? options[0]!.label : undefined;
+			},
+		};
+		const changes: Array<[string, string]> = [];
+		const resolved = await ompSettingsMenu(deadUi, {
+			title: "t",
+			subtitle: "",
+			rows,
+			onChange: (id, value) => changes.push([id, value]),
+		});
+		expect(resolved).toBeUndefined();
+		expect(changes).toEqual([]);
+		expect(calls).toBeLessThan(20);
+	});
 });
 
 describe("textRows", () => {

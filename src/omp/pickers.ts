@@ -104,11 +104,13 @@ export interface OmpSettingsMenuOptions {
  *  descriptions once the list overflows its visible height, which a full
  *  settings menu always does. */
 export async function ompSettingsMenu(ui: object, menu: OmpSettingsMenuOptions): Promise<string | undefined> {
-	const width = Math.max(...menu.rows.map((row) => row.label.length));
-	const initial = new Map(menu.rows.map((row) => [row.id, row.currentValue]));
+	const rows = menu.rows.map((row) => ({ ...row }));
+	const width = Math.max(...rows.map((row) => row.label.length));
+	const initial = new Map(rows.map((row) => [row.id, row.currentValue]));
 	let cursor = 0;
+	let consecutiveDismisses = 0;
 	for (;;) {
-		const options = menu.rows.map((row) => ({
+		const options = rows.map((row) => ({
 			label: `${row.label.padEnd(width)}  ${row.currentValue}`,
 			description: row.description,
 		}));
@@ -117,16 +119,27 @@ export async function ompSettingsMenu(ui: object, menu: OmpSettingsMenuOptions):
 			initialIndex: cursor,
 		});
 		const index = options.findIndex((option) => option.label === picked);
-		const row = menu.rows[index];
-		if (row) cursor = index;
+		const row = rows[index];
+		if (row) {
+			cursor = index;
+			consecutiveDismisses = 0;
+		}
 		if (row?.values?.length) {
 			row.currentValue = row.values[(row.values.indexOf(row.currentValue) + 1) % row.values.length]!;
 			continue;
 		}
-		const changed = menu.rows.filter((candidate) => candidate.currentValue !== initial.get(candidate.id));
+		const changed = rows.filter((candidate) => candidate.currentValue !== initial.get(candidate.id));
 		if (changed.length > 0) {
 			const choice = await confirmSettingsChanges(ui, menu.title, changed, initial);
-			if (choice === "keep") continue;
+			if (choice === "keep") {
+				consecutiveDismisses = 0;
+				continue;
+			}
+			if (choice === "dismiss") {
+				consecutiveDismisses += 1;
+				if (!row && consecutiveDismisses >= 5) return undefined;
+				continue;
+			}
 			if (choice === "save") for (const changedRow of changed) menu.onChange(changedRow.id, changedRow.currentValue);
 		}
 		return row?.id;
@@ -143,7 +156,7 @@ async function confirmSettingsChanges(
 	title: string,
 	changed: DialogRow[],
 	initial: ReadonlyMap<string, string>,
-): Promise<"save" | "discard" | "keep"> {
+): Promise<"save" | "discard" | "keep" | "dismiss"> {
 	const lines = changed.map((row) => `${row.label}: ${initial.get(row.id)} → ${row.currentValue}`);
 	const heading = `${title}: save ${changed.length} changed setting${changed.length === 1 ? "" : "s"}?`;
 	const picked = await selectOmp(
@@ -152,5 +165,7 @@ async function confirmSettingsChanges(
 		[{ label: SAVE_LABEL }, { label: DISCARD_LABEL }, { label: KEEP_LABEL }],
 		{ helpText: "esc keep editing" },
 	);
-	return picked === SAVE_LABEL ? "save" : picked === DISCARD_LABEL ? "discard" : "keep";
+	if (picked === SAVE_LABEL) return "save";
+	if (picked === DISCARD_LABEL) return "discard";
+	return picked === KEEP_LABEL ? "keep" : "dismiss";
 }

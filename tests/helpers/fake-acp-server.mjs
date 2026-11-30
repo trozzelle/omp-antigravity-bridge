@@ -489,9 +489,9 @@ async function streamPrompt() {
           sessionId,
           update: {
             toolCallId,
-            name: step.name,
-            title: `Running ${step.name}`,
-            kind: "other",
+            ...(step.omitName ? {} : { name: step.name }),
+            title: step.title ?? `Running ${step.name}`,
+            kind: step.kind ?? "other",
             status: "pending",
             rawInput: step.args ?? {},
             ...(step.mcpServer ? { _meta: { mcp: { server: step.mcpServer, tool: step.name } } } : {}),
@@ -515,6 +515,36 @@ async function streamPrompt() {
       });
     }
     notifyChunk("Waiting on background work...");
+    const delayedKillMs = Number(process.env.ACP_FAKE_DELAYED_KILL_MS || "0");
+    if (delayedKillMs > 0) {
+      const t = setTimeout(() => {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              toolCallId: "delayed-kill",
+              name: "manage_subagents",
+              title: "Running manage_subagents",
+              kind: "other",
+              status: "pending",
+              rawInput: { Action: "kill_all" },
+              sessionUpdate: "tool_call",
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { toolCallId: "delayed-kill", status: "completed", sessionUpdate: "tool_call_update" },
+          },
+        });
+      }, delayedKillMs);
+      timers.push(t);
+    }
     const completeMs = Number(process.env.ACP_FAKE_COMPLETE_MS || "0");
     if (completeMs > 0) {
       const t = setTimeout(() => {

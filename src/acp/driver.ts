@@ -49,7 +49,6 @@ const PENDING_TOOL_STALL_CAP_MS = 30 * 60_000;
 /** Native tools whose completed call starts/resumes async subagent work that
  *  keeps session/prompt open waiting for reactive wakeups. */
 const ASYNC_SUBAGENT_TOOLS = new Set(["invoke_subagent", "run_subagent", "browser_subagent", "send_message"]);
-const ASYNC_OTHER_TOOLS = new Set(["schedule"]);
 
 function trackAsyncWork(
 	asyncWork: Set<string>,
@@ -61,28 +60,31 @@ function trackAsyncWork(
 		asyncWork.add("subagent");
 		return;
 	}
-	if (ASYNC_OTHER_TOOLS.has(name)) {
+	if (name === "schedule") {
 		asyncWork.add(name);
 		return;
 	}
-	const action = typeof args.action === "string" ? args.action : typeof args.Action === "string" ? args.Action : undefined;
+	const rawAction = typeof args.action === "string" ? args.action : typeof args.Action === "string" ? args.Action : undefined;
+	const action = rawAction?.toLowerCase();
 	if (name === "swarm" && (action === "add" || action === "model")) {
 		asyncWork.add("swarm");
 		return;
 	}
 	if (name === "manage_subagents") {
-		if (action === "kill_all") asyncWork.delete("subagent");
-		else if (
-			action === "list" &&
-			output &&
-			!/\b(?:0|no)\s+active\b/i.test(output) &&
-			/\b(?:active subagent|working|running)\b/i.test(output)
-		) {
-			asyncWork.add("subagent");
+		if (action === "kill_all") {
+			asyncWork.delete("subagent");
+		} else if (action === "list" && output) {
+			if (/\b(?:0|no)\s+active\b/i.test(output)) asyncWork.delete("subagent");
+			else if (/\b(?:active subagent|working|running)\b/i.test(output)) asyncWork.add("subagent");
 		}
 		return;
 	}
-	if ((name === "run_command" || name === "run_workflow") && output && /running as a background task/i.test(output)) {
+	if (args.IsDaemon === true || args.isDaemon === true) return;
+	if (
+		(name === "run_command" || name === "run_workflow" || name === "execute") &&
+		output &&
+		/running as a background task/i.test(output)
+	) {
 		asyncWork.add("background_task");
 	}
 }
@@ -107,8 +109,9 @@ export interface AcpDriverOptions {
 	onPermissionRequest?: AcpPermissionHandler;
 	/** Park budget for one permission dialog (tests shrink it). */
 	permissionParkMs?: number;
-	/** Silence ceiling while a native tool call is pending (tests shrink it).
-	 *  Defaults to PENDING_TOOL_STALL_CAP_MS; never below the idle window. */
+	/** Silence ceiling while a native tool call or async background worker is
+	 *  in flight (tests shrink it). Defaults to PENDING_TOOL_STALL_CAP_MS;
+	 *  never below the idle window. */
 	pendingToolStallCapMs?: number;
 	/** Standing policy consulted when the turn is not skipPermissions, or
 	 *  skipPermissions is overridden by gateActive: "auto" answers the first
@@ -174,6 +177,10 @@ interface ActiveTurn {
 	overallRemainingMs: number | null;
 	overallTimer?: ReturnType<typeof setTimeout>;
 	idleTimer?: ReturnType<typeof setTimeout>;
+	/** True when idleTimer was armed with a delay shorter than idleMs (e.g. a
+	 *  final deferral slice); activity must re-arm the full idleMs instead of
+	 *  calling Timeout.refresh(), which retains the shortened delay. */
+	idleShortened: boolean;
 	/** Wall-clock instant of the last session/update frame (or turn start). */
 	lastActivityMs: number;
 	/** toolCallId → tool name + args + optional native diff (diff rides on
@@ -559,6 +566,7 @@ export class AcpDriver implements TurnDriver {
 			turn.abortedBy === null &&
 			turn.textDeltas === 0 &&
 			turn.thoughtDeltas === 0 &&
+			turn.toolBatches === 0 &&
 			turn.toolCalls.size === 0 &&
 			turn.parks === 0;
 		try {
@@ -604,7 +612,10 @@ export class AcpDriver implements TurnDriver {
 		if (!turn || turn.closed) return;
 		if (sessionId !== null && sessionId !== turn.sessionId) return;
 		turn.lastActivityMs = this.#nowMs();
-		if (turn.idleTimer) turn.idleTimer.refresh();
+		if (turn.idleTimer) {
+			if (turn.idleShortened) this.#armIdle(turn);
+			else turn.idleTimer.refresh();
+		}
 		const mapped = mapUpdate(update);
 		if (!mapped) return;
 		switch (mapped.kind) {
@@ -856,6 +867,7 @@ export class AcpDriver implements TurnDriver {
 			parks: 0,
 			overallDeadline: null,
 			overallRemainingMs: null,
+			idleShortened: false,
 			lastActivityMs: Date.now(),
 			toolCalls: new Map(),
 			asyncWork: new Set(),
@@ -937,21 +949,32 @@ export class AcpDriver implements TurnDriver {
 
 	#armIdle(turn: ActiveTurn, delayMs?: number): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
+		turn.idleTimer = undefined;
+		turn.idleShortened = false;
 		if (turn.parks > 0) return; // parked: idle timer resumes on unpark
 		const idleMs = this.#idleBudgetMs(turn);
 		// 0 disables the stall guard (config inactivityTimeoutMin: 0).
 		if (idleMs <= 0) return;
+		if (delayMs === undefined) turn.lastActivityMs = this.#nowMs();
+		const armedMs = delayMs ?? idleMs;
+		turn.idleShortened = armedMs < idleMs;
 		turn.idleTimer = setTimeout(() => {
 			if (turn.closed) return;
-			const silentMs = Math.max(idleMs, this.#nowMs() - turn.lastActivityMs);
+			const silentMs = this.#nowMs() - turn.lastActivityMs;
+			if (silentMs < idleMs) {
+				turn.idleTimer = undefined;
+				this.#armIdle(turn, idleMs - silentMs);
+				return;
+			}
 			const capMs = Math.max(idleMs, this.#opts.pendingToolStallCapMs ?? PENDING_TOOL_STALL_CAP_MS);
+			const asyncWorkField = turn.asyncWork.size > 0 ? { asyncWork: [...turn.asyncWork] } : {};
 			if ((turn.toolCalls.size > 0 || turn.asyncWork.size > 0) && silentMs < capMs) {
 				// A native tool or async background worker is running, not
 				// stalled: re-arm and keep waiting, bounded by the cap.
 				this.#log("stall-deferred", {
 					sessionId: turn.sessionId,
 					pendingTools: [...turn.toolCalls.values()].map((t) => t.name),
-					...(turn.asyncWork.size > 0 ? { asyncWork: [...turn.asyncWork] } : {}),
+					...asyncWorkField,
 					silentMs,
 				});
 				turn.idleTimer = undefined;
@@ -961,18 +984,19 @@ export class AcpDriver implements TurnDriver {
 			this.#log("stall", {
 				sessionId: turn.sessionId,
 				pendingTools: turn.toolCalls.size,
-				...(turn.asyncWork.size > 0 ? { asyncWork: [...turn.asyncWork] } : {}),
+				...asyncWorkField,
 				silentMs,
 			});
 			this.#conn?.abortAll("idle stall");
 			this.#conn?.kill();
 			this.#failTurn(turn, `ACP stalled for ${Math.max(1, Math.round(silentMs / 60_000))}m with no output`);
-		}, delayMs ?? idleMs);
+		}, armedMs);
 	}
 
 	#clearIdle(turn: ActiveTurn): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
 		turn.idleTimer = undefined;
+		turn.idleShortened = false;
 	}
 
 	// --- settling ----------------------------------------------------------------

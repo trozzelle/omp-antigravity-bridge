@@ -201,17 +201,18 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	fileLog.log = (event, data, level) => {
 		// Turn-killing stalls/timeouts are failures, not routine: persist them
 		// even in the default error-only log (the toast below still fires).
-		const turnKill = event === "stall" || event === "timeout" || event.startsWith("stall:") || event.startsWith("timeout:");
-		rawFileLog(event, data, level === "warn" && turnKill ? "error" : level);
+		const isStall = event === "stall" || event.startsWith("stall:");
+		const isTimeout = event === "timeout" || event.startsWith("timeout:");
+		rawFileLog(event, data, level === "warn" && (isStall || isTimeout) ? "error" : level);
 		if (level !== "warn") return;
 		if (event.startsWith("abort:") || event === "connection-exited") return;
 		const d = (data ?? {}) as Record<string, unknown>;
 		let text: string;
 		if (event === "round-trip-fail") {
 			text = `Bridge tool call failed: ${String(d.name ?? "tool")} (${String(d.reason ?? "unknown")})`;
-		} else if (event === "stall" || event.startsWith("stall:")) {
+		} else if (isStall) {
 			text = "Antigravity stalled with no output; the turn was stopped";
-		} else if (event === "timeout" || event.startsWith("timeout:")) {
+		} else if (isTimeout) {
 			text = "Antigravity turn timed out";
 		} else if (event.startsWith("exit:") && event !== "exit:0") {
 			text = "Antigravity process exited unexpectedly";
@@ -2109,11 +2110,11 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 		},
 	];
 
-	const subtitle = `Config file: ${configPath()} — changes save when the dialog closes`;
 	// OMP 19.2 cannot load the pi dialog kit; its native selector edits the same rows.
 	const dialogs = isOmpHost() ? undefined : await importLegacyDialogs();
+	const subtitle = `Config file: ${configPath()} — ${dialogs === undefined ? "closing asks before saving" : "changes save when the dialog closes"}`;
 	const resolved = dialogs === undefined
-		? await ompSettingsMenu(ui, { title: "Antigravity provider", subtitle: `Config file: ${configPath()} — closing asks before saving`, rows, onChange: (id, newValue) => applySettingsChange(pending, id, newValue) })
+		? await ompSettingsMenu(ui, { title: "Antigravity provider", subtitle, rows, onChange: (id, newValue) => applySettingsChange(pending, id, newValue) })
 		: await ui.custom<string | undefined>(
 			(host, theme, _kb, done) => {
 				const menu = new dialogs.DialogMenu(
