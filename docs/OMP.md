@@ -36,6 +36,8 @@ With `systemPrompt: on`, agy receives the parts of OMP's system prompt it can us
 
 Everything else in OMP's default prompt is left out because agy cannot follow it: the tool and harness instructions, the domain-rule list, the workstation summary, the workspace tree and the eval helper notes. A subagent's own prompt (its role, context, working-tree limits and completion instructions) is sent to agy as is. If you replaced OMP's system prompt with your own (a custom prompt or a `SYSTEM.md` template), it is sent to agy as is.
 
+`systemPrompt: off` applies to the agent's own turns only. OMP's one-shot calls (session titles, compaction and branch summaries) always send their system prompt, because it holds their instructions.
+
 OMP sends your latest message, plus any notices it attached after it, as the prompt. With `digest: on` (the default), the earlier conversation reaches agy as a context summary, which does not repeat that message. After `/compact` or a branch return, OMP's summary goes into the context summary rather than the prompt.
 
 ### Skills

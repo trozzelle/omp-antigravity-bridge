@@ -51,3 +51,4 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 - omp: keep OMP 19.1 text wrapping by falling back from `/text/width` to the old root helper; CI tests 19.2.1 and the pi-only legacy modules are structurally typed (load)
 - omp: add the `smoke:pi` npm script the contributor guides document; it runs `scripts/smoke-in-pi.sh` (packaging) [upstreamable]
 - omp: show each `/agy` settings row's current value in its label on OMP 19.2: OMP's selector hides option descriptions once the list overflows, so Enter cycled values with no visible change (load)
+- omp: OMP one-shot calls (titles, compaction and branch summaries) send their system prompt even with `systemPrompt: off`; it holds their instructions, and without it agy treated the material as a task, so OMP 19.2 title calls ran the session's work with native tools and returned no title (oneshot)

@@ -101,6 +101,32 @@ describe("OMP one-shot calls never bind the session's agy conversation", () => {
 	});
 });
 
+describe("OMP one-shot calls ship their system prompt with /agy system-prompt off", () => {
+	const saved = process.env.AGY_SYSTEM_PROMPT;
+	beforeEach(() => {
+		process.env.AGY_SYSTEM_PROMPT = "off";
+	});
+	afterEach(() => {
+		if (saved === undefined) delete process.env.AGY_SYSTEM_PROMPT;
+		else process.env.AGY_SYSTEM_PROMPT = saved;
+	});
+	const TITLE_INSTRUCTIONS = "Generate a short title for the conversation. Reply with <title>...</title> only.";
+	const titleCall = () =>
+		ompContext({ systemPrompt: [TITLE_INSTRUCTIONS], messages: [ompUser("<user>\nWhy is my dock not enumerating?\n</user>")] });
+
+	it("sends a title call's instructions to agy", async () => {
+		const { request } = await turn(titleCall(), { sessionId: SID, cwd: process.cwd() });
+		expect(request?.prompt).toContain(TITLE_INSTRUCTIONS);
+	});
+
+	it("still leaves the system prompt out of a fresh agent-loop turn", async () => {
+		const context = ompContext({ systemPrompt: [TITLE_INSTRUCTIONS], tools: OMP_TOOLS, messages: [ompUser("hello")] });
+		const { request } = await turn(context, agentOptions(SID), false);
+		expect(request?.conversationId).toBeNull();
+		expect(request?.prompt).not.toContain(TITLE_INSTRUCTIONS);
+	});
+});
+
 describe("OMP compaction summaries in the digest", () => {
 	it("isolates the compaction summary body and ships it once", () => {
 		const messages = ompContext({

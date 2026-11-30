@@ -57,7 +57,7 @@ import {
 } from "./omp/context.js";
 import { ompApprovalToolCall } from "./omp/approval-tool.js";
 import { isOmpHost } from "./omp/host.js";
-import { isEphemeralCall, ompHandoffBody } from "./omp/oneshot.js";
+import { isEphemeralCall, ompHandoffBody, withOneshotSystemPrompt } from "./omp/oneshot.js";
 import { ompReexecArgs } from "./omp/native-reexec.js";
 import { stampContextTokens } from "./omp/usage.js";
 
@@ -1751,7 +1751,7 @@ async function runTurnDriver(
 	const compactionHandoff =
 		!ephemeral && !existing?.conversationId && Boolean(deps.pendingCompactionHandoff?.has(key));
 	const messageCount = context.messages.length;
-	const config = loadConfig();
+	const config = withOneshotSystemPrompt(loadConfig(), context, options);
 	// Settle bookkeeping shared by both store.set paths: the boundary
 	// fingerprint validates next turn's delta window, and the compaction
 	// index suppresses summary re-injection once this turn delivered it.
