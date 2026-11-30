@@ -52,7 +52,7 @@ OMP shows an Antigravity reply as one message, and anything an extension adds wh
 
 ### Dialogs
 
-The `/agy` settings menu, the first-run engine picker and the `/agy artifacts` and `/agy tasks` browsers use OMP's own selector instead of upstream's framed dialogs. In the settings menu, Enter cycles the highlighted setting to its next value (or opens the engine picker from **Switch engine**) and Esc closes the menu and saves. Rescan is a row in the artifact and task browsers.
+The `/agy` settings menu, the first-run engine picker and the `/agy artifacts` and `/agy tasks` browsers use OMP's own selector instead of upstream's framed dialogs. In the settings menu, Enter cycles the highlighted setting to its next value (or opens the engine picker from **Switch engine**). Nothing is saved while you cycle: when you leave the menu with changed values (Esc, or **Switch engine**), it lists them and asks to **Save changes**, **Discard changes** or **Keep editing** (Esc in that prompt keeps editing). Rescan is a row in the artifact and task browsers.
 
 ### Model-switch notice
 

@@ -95,12 +95,17 @@ export interface OmpSettingsMenuOptions {
 }
 
 /** The kit's DialogMenu on OMP's selector. Enter on a row with values cycles
- *  it in place (onChange) and reopens on that row; a value-less row resolves
- *  its id; esc resolves undefined. The current value rides in the label, in an
- *  aligned column: OMP's selector hides option descriptions once the list
- *  overflows its visible height, which a full settings menu always does. */
+ *  it in place and reopens on that row; a value-less row resolves its id; esc
+ *  resolves undefined. Cycled values stay local until the user confirms them:
+ *  leaving the menu with net changes asks Save / Discard / Keep editing, and
+ *  only Save reports them through onChange. Esc used to save every cycled
+ *  value, so browsing the menu silently rewrote config.json. The current value
+ *  rides in the label, in an aligned column: OMP's selector hides option
+ *  descriptions once the list overflows its visible height, which a full
+ *  settings menu always does. */
 export async function ompSettingsMenu(ui: object, menu: OmpSettingsMenuOptions): Promise<string | undefined> {
 	const width = Math.max(...menu.rows.map((row) => row.label.length));
+	const initial = new Map(menu.rows.map((row) => [row.id, row.currentValue]));
 	let cursor = 0;
 	for (;;) {
 		const options = menu.rows.map((row) => ({
@@ -111,12 +116,41 @@ export async function ompSettingsMenu(ui: object, menu: OmpSettingsMenuOptions):
 			helpText: "enter cycle/open · esc close",
 			initialIndex: cursor,
 		});
-		cursor = options.findIndex((option) => option.label === picked);
-		const row = menu.rows[cursor];
-		if (!row) return undefined;
-		if (!row.values?.length) return row.id;
-		const next = row.values[(row.values.indexOf(row.currentValue) + 1) % row.values.length]!;
-		row.currentValue = next;
-		menu.onChange(row.id, next);
+		const index = options.findIndex((option) => option.label === picked);
+		const row = menu.rows[index];
+		if (row) cursor = index;
+		if (row?.values?.length) {
+			row.currentValue = row.values[(row.values.indexOf(row.currentValue) + 1) % row.values.length]!;
+			continue;
+		}
+		const changed = menu.rows.filter((candidate) => candidate.currentValue !== initial.get(candidate.id));
+		if (changed.length > 0) {
+			const choice = await confirmSettingsChanges(ui, menu.title, changed, initial);
+			if (choice === "keep") continue;
+			if (choice === "save") for (const changedRow of changed) menu.onChange(changedRow.id, changedRow.currentValue);
+		}
+		return row?.id;
 	}
+}
+
+const SAVE_LABEL = "Save changes";
+const DISCARD_LABEL = "Discard changes";
+const KEEP_LABEL = "Keep editing";
+
+/** Save / Discard / Keep editing for the settings menu's net changes; esc keeps editing. */
+async function confirmSettingsChanges(
+	ui: object,
+	title: string,
+	changed: DialogRow[],
+	initial: ReadonlyMap<string, string>,
+): Promise<"save" | "discard" | "keep"> {
+	const lines = changed.map((row) => `${row.label}: ${initial.get(row.id)} → ${row.currentValue}`);
+	const heading = `${title}: save ${changed.length} changed setting${changed.length === 1 ? "" : "s"}?`;
+	const picked = await selectOmp(
+		ui,
+		[heading, ...lines].join("\n"),
+		[{ label: SAVE_LABEL }, { label: DISCARD_LABEL }, { label: KEEP_LABEL }],
+		{ helpText: "esc keep editing" },
+	);
+	return picked === SAVE_LABEL ? "save" : picked === DISCARD_LABEL ? "discard" : "keep";
 }

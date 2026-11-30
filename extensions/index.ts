@@ -2113,7 +2113,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 	// OMP 19.2 cannot load the pi dialog kit; its native selector edits the same rows.
 	const dialogs = isOmpHost() ? undefined : await importLegacyDialogs();
 	const resolved = dialogs === undefined
-		? await ompSettingsMenu(ui, { title: "Antigravity provider", subtitle, rows, onChange: (id, newValue) => applySettingsChange(pending, id, newValue) })
+		? await ompSettingsMenu(ui, { title: "Antigravity provider", subtitle: `Config file: ${configPath()} — closing asks before saving`, rows, onChange: (id, newValue) => applySettingsChange(pending, id, newValue) })
 		: await ui.custom<string | undefined>(
 			(host, theme, _kb, done) => {
 				const menu = new dialogs.DialogMenu(
