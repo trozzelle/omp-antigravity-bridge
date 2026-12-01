@@ -23,7 +23,7 @@ This file lives in `.omp/` on purpose: upstream ships its own root `AGENTS.md` a
 - `bash scripts/omp/fork-diff.sh --worktree --list` measures the fork's footprint on upstream files; CI writes it to the job summary and warns when a pull request grows it.
 - Detect the host through the single helper in `src/omp/host.ts`. Every OMP branch is feature-checked, so behaviour under pi stays unchanged and the upstream test suite stays green.
 - Keep host-independent bug fixes in their own commits and mark them `[upstreamable]` in `CHANGELOG-OMP.md`, so they can be offered upstream and dropped from the stack once merged.
-- Every patch commit gets a `CHANGELOG-OMP.md` entry.
+- Every patch commit gets a `CHANGELOG-OMP.md` entry under `## Unreleased`. The release workflow moves a release's entries into its `## v<upstream-version>-omp.<N> - <date>` section in a `changelog: <tag> [skip ci]` commit on main and tags that commit (needs the `RELEASE_TOKEN` secret; without it, run `node scripts/omp/changelog.mjs cut` in a later pull request). Never hand-edit released sections into Unreleased, and settle an entry's wording before it ships: `cut` and the release notes match entries by exact line.
 - Do not move or rename upstream files. Do not rename the data and log directories (`…/extensions-data/estebanforge/pi-antigravity-bridge`); existing installs depend on them.
 - `README.md` is fork-owned: it is the fork's own distilled README, and the sync keeps it whenever upstream edits theirs (upstream's README stays readable on the `upstream` branch). Sync PRs list upstream README/docs changes; carry new features into `README.md` by hand. Fork-specific behaviour details go in `docs/OMP.md`. Upstream's root `AGENTS.md` and `docs/*` stay untouched.
 

@@ -1,8 +1,120 @@
 # Changelog (OMP patch stack)
 
-Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridge`. Entries marked `[upstreamable]` are host-independent fixes offered upstream; they leave this list once upstream ships them.
+Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridge`, one section per release tag (`v<upstream-version>-omp.<N>`). New entries go under Unreleased. Entries marked `[upstreamable]` are host-independent fixes offered upstream; once upstream ships one, the release that drops it lists it under Dropped.
 
 ## Unreleased
+
+- omp: each release commits its `CHANGELOG-OMP.md` section to main (`changelog: <tag> [skip ci]`, pushed atomically with the tags, which point at that commit) and its GitHub release notes list the release's new entries; needs the `RELEASE_TOKEN` secret, and without it the merge commit is tagged as before. `node scripts/omp/changelog.mjs cut` catches up by hand. The changelog is backfilled into sections for every release since `v1.13.1-omp.1`, with the two patch commits that shipped without an entry and the entries upstream absorbed restored under Dropped (release)
+
+## v1.17.2-omp.1 - 2026-12-01
+
+Upstream base: 1.17.2.
+
+- omp: OMP compatibility for upstream 1.16–1.17: fold native ACP file reads/edits into compaction `preparation.fileOps` in both inline mode (lightweight non-display custom entry) and cards mode (`custom_message` details), omit the unused `antigravity` replay wrapper tool on OMP ACP (OMP ignores pi 1.x `prepareLoadout`/`exposure`), and admit OMP's `glob` builtin directly in ACP `bridgeTools: "all"` (compaction, catalog)
+- omp: harden the approval gate and one-shot turns: non-first realm sessions stage the OMP approval hooks whenever they are missing (atomic script rename), OMP stream-json one-shot and `/btw` turns fail closed while the gate is unavailable, and persisted native-event payloads are validated before they feed compaction file lists, Windows brain-artifact paths included (approval, oneshot, compaction)
+
+## v1.15.1-omp.6 - 2026-11-30
+
+Upstream base: 1.15.1.
+
+- omp: OMP one-shot calls (titles, compaction and branch summaries) send their system prompt even with `systemPrompt: off`; it holds their instructions, and without it agy treated the material as a task, so OMP 19.2 title calls ran the session's work with native tools and returned no title (oneshot)
+- omp: the `/agy` settings menu no longer saves on Esc: cycled values stay local and leaving with changes asks Save / Discard / Keep editing, so browsing the menu cannot rewrite `config.json` (load)
+- omp: defer the ACP idle stall up to the 30-minute cap while agy-native async work (`invoke_subagent`, `send_message`, `swarm`, `schedule`, backgrounded `run_command`/`run_workflow`, or active `manage_subagents` list) or post-thought buffered tool-call generation is running, expose `inactivityTimeoutMin` via `/agy inactivity` and the `/agy` settings menu, and format ACP `stall`/`timeout` warning toasts with the full message instead of raw event names (acp) [upstreamable]
+
+## v1.15.1-omp.5 - 2026-11-27
+
+Upstream base: 1.15.1.
+
+- omp: stamp `usage.contextTokens` with the corrected total on finished turns, so OMP's auto-compaction and overflow check stop reading agy's multi-inference billing sums as context; upstream's clamp only covered sums past the full window, leaving 85-100% to trigger phantom compactions (usage)
+- omp: keep the ACP idle guard from killing agy while one of its native tool calls is still open (agy sends no frames during a long foreground command); the turn waits up to 30 minutes of silence in that case, then stalls as before (acp) [upstreamable]
+- omp: a background-task watcher armed right after a turn ignores tasks that already finished in-turn (no holder, log idle), instead of waking the model to report them; reload re-arms still report tasks that finished while OMP was down (background) [upstreamable]
+- omp: write ACP and stream-json stall and timeout events to the default error-only log, keeping the toast (logging) [upstreamable]
+
+## v1.15.1-omp.4 - 2026-11-27
+
+Upstream base: 1.15.1.
+
+- omp: show each `/agy` settings row's current value in its label on OMP 19.2: OMP's selector hides option descriptions once the list overflows, so Enter cycled values with no visible change (load)
+
+## v1.15.1-omp.3 - 2026-11-27
+
+Upstream base: 1.15.1.
+
+- omp: load on OMP 19.2, which refuses `@earendil-works/pi-tui` anywhere in an extension's import graph: tool and card renders return width-wrapped rows objects, the `/agy` settings menu, engine picker and artifact/task browsers use OMP's native selector, and the pi dialog kit loads only under pi (load)
+- omp: keep OMP 19.1 text wrapping by falling back from `/text/width` to the old root helper; CI tests 19.2.1 and the pi-only legacy modules are structurally typed (load)
+- omp: add the `smoke:pi` npm script the contributor guides document; it runs `scripts/smoke-in-pi.sh` (packaging) [upstreamable]
+
+## v1.15.1-omp.2 - 2026-11-25
+
+Upstream base: 1.15.1.
+
+- omp: the upstream sync accepts a hand-resolved conflict whose `upstream` branch was pushed ahead of main, instead of refusing it as a squash-merged sync before the pending-branch check, so the workflow opens the sync pull request (sync)
+
+## v1.15.1-omp.1 - 2026-11-25
+
+Upstream base: 1.15.1.
+
+- omp: sync upstream by merging it into main instead of rebasing the fork onto it: main is never rewritten, sync pull requests are merged (with a merge commit) and released like any other, Promote sync is retired, and the sync refuses to run once main stops containing upstream (sync)
+- omp: shrink the fork's changes to upstream files: one `src/omp/index.ts` import in `extensions/index.ts`, OMP config knobs in `src/omp/config.ts`, and one-line hooks (`src/omp/extension.ts`, `isOmpSummaryText`, `ompReexecArgs`) for the factory, prompt and re-exec branches; CI reports the footprint (`scripts/omp/fork-diff.sh`) and warns when a pull request grows it (sync)
+
+## v1.13.3-omp.2 - 2026-11-23
+
+Upstream base: 1.13.3.
+
+- omp: release every pull request merged into main once CI passes on the merge commit, with the next `v<version>-omp.<N>` tag, `latest`, a GitHub release and the marketplace bundle; `skip-release` opts a pull request out (release)
+
+## v1.13.3-omp.1 - 2026-11-23
+
+Upstream base: 1.13.3.
+
+- omp: route OMP subagents through upstream's realm runtime: unknown session ids ride the main session, one-shot calls and side turns get their own agy process, worker-thread realms tag their per-pid files (runtime)
+- omp: point installs at the trozzelle/omp-plugins marketplace (docs)
+- omp: replace upstream's README with a distilled OMP README; the sync keeps the fork's README and flags upstream doc changes (docs)
+- omp: rewrite the README in plain prose, correct `AGY_EXTRA_ARGS` (it applies to `AskAntigravity` runs only) and document the agy version floors, setting values and `/agy` commands (docs)
+- omp: native-event sinks may return text the provider appends to the reply's thinking at the step's position, for started, completed and failed steps alike (cards) [upstreamable]
+- omp: show agy's native ACP steps as trace lines in the reply's thinking, in order, instead of cards OMP queues below the finished reply; `acp.nativeSteps` / `AGY_NATIVE_STEPS` / `/agy steps inline|cards` keeps cards available (cards)
+- omp: keep native-event and poll-run card messages out of the model's context; OMP sends custom messages as developer messages regardless of `excludeFromContext` (cards)
+- omp: rebase onto upstream 1.13.3: the prompt reads upstream's trailing user run with OMP developer messages and summaries, and the activate_skill catalog tolerates a host without a command list (sync)
+
+### Dropped (now shipped upstream)
+
+- omp: flush session bindings before shutdown (sessions) [upstreamable]
+- omp: share one bridge runtime across subagent sessions (runtime)
+- omp: re-execute agy `read_file` steps as native reads (re-exec) [upstreamable]
+- omp: fail closed on agy's own permission requests while the approval gate is on: skipPermissions no longer auto-allows them, approvals.mode allow/deny decide, ask/inherit park on the permission dialog; permission log events carry the tool identity (approval) [upstreamable]
+
+## v1.13.1-omp.5 - 2026-11-21
+
+Upstream base: 1.13.1.
+
+- omp: publish an OMP marketplace catalog and a self-contained bundle with each release, so `omp plugin upgrade` picks up new releases (release)
+
+## v1.13.1-omp.4 - 2026-11-21
+
+Upstream base: 1.13.1.
+
+- omp: maintain a moving `latest` release tag and publish a GitHub release on promotion (release)
+
+## v1.13.1-omp.3 - 2026-11-21
+
+Upstream base: 1.13.1.
+
+- omp: resolve /agy tasks and /agy artifacts from the session's bound conversation, not the ACP driver's last settled session that auxiliary calls overwrite (commands)
+- omp: make `/agy tasks tail <id>` reachable: the tasks branch no longer treats its own subcommand word as the first argument (commands) [upstreamable]
+- omp: track agy 1.5.14 subagent spawns (`step_type: subagent`) on stream-json so `/agy subagents` lists them like on ACP (stream-json) [upstreamable]
+
+## v1.13.1-omp.2 - 2026-11-21
+
+Upstream base: 1.13.1.
+
+- omp: draw command output in expanded native-event cards without carriage returns or control bytes (cards) [upstreamable]
+- omp: finish a call whose signal is already aborted as aborted and log it at debug instead of a driver-start-failed error (provider) [upstreamable]
+- omp: count each bridge_poll_result poll once in the poll-run card instead of on both its started and completed events, and attribute a failed poll to its call (cards) [upstreamable]
+- omp: verify each web run on its own tool's step: `agy_read_url` answered only by `search_web` (agy 1.5.14 never offers `read_url_content` headlessly) is refused as unverified instead of returned as a page read (web-tools) [upstreamable]
+
+## v1.13.1-omp.1 - 2026-11-21
+
+Upstream base: 1.13.1.
 
 - omp: add fork guidance and ignore rules (repo)
 - omp: package as omp-antigravity-bridge with a standalone test harness (packaging)
@@ -10,9 +122,11 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 - omp: detect the OMP host and load without generateDiffString or registerEntryRenderer (load)
 - omp: upstream sync automation, CI workflows, load smoke and live checklist (sync)
 - omp: read OMP's system prompt, tools and developer-role messages (context)
+- omp: flush session bindings before shutdown (sessions) [upstreamable]
 - omp: keep OMP one-shot calls and side turns off the session's conversation and recognise OMP compaction summaries (compaction)
-- omp: route OMP subagents through upstream's realm runtime: unknown session ids ride the main session, one-shot calls and side turns get their own agy process, worker-thread realms tag their per-pid files (runtime)
+- omp: share one bridge runtime across subagent sessions (runtime)
 - omp: send real tool schemas to agy, match OMP MCP tools in `mcp` mode, never bridge OMP harness tools (catalog)
+- omp: re-execute agy `read_file` steps as native reads (re-exec) [upstreamable]
 - omp: re-execute agy read steps on OMP `read` selectors, `list_dir` on `read`, `find_by_name` on `glob`, without the pi-only reasoning argument (re-exec)
 - omp: draw native-event and poll-run cards as display-only messages (cards)
 - omp: dedicated approval tool deferring to the host approval mode; approvals.mode inherit; gate auto and ACP permission policy follow host approval settings (approval)
@@ -22,36 +136,6 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 - omp: print /agy doctor to stdout in headless print mode (doctor) [upstreamable]
 - omp: document installing and using the bridge with OMP (docs)
 - omp: keep the user's message and OMP summary messages out of the digest (context)
+- omp: fail closed on agy's own permission requests while the approval gate is on: skipPermissions no longer auto-allows them, approvals.mode allow/deny decide, ask/inherit park on the permission dialog; permission log events carry the tool identity (approval) [upstreamable]
 - omp: point agy at activate_skill only once the bridge serves it (context)
 - omp: wire the OMP approval gate and session teardown beside upstream's blocks instead of inside them (runtime)
-- omp: draw command output in expanded native-event cards without carriage returns or control bytes (cards) [upstreamable]
-- omp: finish a call whose signal is already aborted as aborted and log it at debug instead of a driver-start-failed error (provider) [upstreamable]
-- omp: count each bridge_poll_result poll once in the poll-run card instead of on both its started and completed events, and attribute a failed poll to its call (cards) [upstreamable]
-- omp: verify each web run on its own tool's step: `agy_read_url` answered only by `search_web` (agy 1.5.14 never offers `read_url_content` headlessly) is refused as unverified instead of returned as a page read (web-tools) [upstreamable]
-- omp: resolve /agy tasks and /agy artifacts from the session's bound conversation, not the ACP driver's last settled session that auxiliary calls overwrite (commands)
-- omp: make `/agy tasks tail <id>` reachable: the tasks branch no longer treats its own subcommand word as the first argument (commands) [upstreamable]
-- omp: track agy 1.5.14 subagent spawns (`step_type: subagent`) on stream-json so `/agy subagents` lists them like on ACP (stream-json) [upstreamable]
-- omp: maintain a moving `latest` release tag and publish a GitHub release on promotion (release)
-- omp: publish an OMP marketplace catalog and a self-contained bundle with each release, so `omp plugin upgrade` picks up new releases (release)
-- omp: point installs at the trozzelle/omp-plugins marketplace (docs)
-- omp: replace upstream's README with a distilled OMP README; the sync keeps the fork's README and flags upstream doc changes (docs)
-- omp: rewrite the README in plain prose, correct `AGY_EXTRA_ARGS` (it applies to `AskAntigravity` runs only) and document the agy version floors, setting values and `/agy` commands (docs)
-- omp: native-event sinks may return text the provider appends to the reply's thinking at the step's position, for started, completed and failed steps alike (cards) [upstreamable]
-- omp: show agy's native ACP steps as trace lines in the reply's thinking, in order, instead of cards OMP queues below the finished reply; `acp.nativeSteps` / `AGY_NATIVE_STEPS` / `/agy steps inline|cards` keeps cards available (cards)
-- omp: keep native-event and poll-run card messages out of the model's context; OMP sends custom messages as developer messages regardless of `excludeFromContext` (cards)
-- omp: rebase onto upstream 1.13.3: the prompt reads upstream's trailing user run with OMP developer messages and summaries, and the activate_skill catalog tolerates a host without a command list (sync)
-- omp: release every pull request merged into main once CI passes on the merge commit, with the next `v<version>-omp.<N>` tag, `latest`, a GitHub release and the marketplace bundle; `skip-release` opts a pull request out (release)
-- omp: sync upstream by merging it into main instead of rebasing the fork onto it: main is never rewritten, sync pull requests are merged (with a merge commit) and released like any other, Promote sync is retired, and the sync refuses to run once main stops containing upstream (sync)
-- omp: shrink the fork's changes to upstream files: one `src/omp/index.ts` import in `extensions/index.ts`, OMP config knobs in `src/omp/config.ts`, and one-line hooks (`src/omp/extension.ts`, `isOmpSummaryText`, `ompReexecArgs`) for the factory, prompt and re-exec branches; CI reports the footprint (`scripts/omp/fork-diff.sh`) and warns when a pull request grows it (sync)
-- omp: stamp `usage.contextTokens` with the corrected total on finished turns, so OMP's auto-compaction and overflow check stop reading agy's multi-inference billing sums as context; upstream's clamp only covered sums past the full window, leaving 85-100% to trigger phantom compactions (usage)
-- omp: keep the ACP idle guard from killing agy while one of its native tool calls is still open (agy sends no frames during a long foreground command); the turn waits up to 30 minutes of silence in that case, then stalls as before (acp) [upstreamable]
-- omp: a background-task watcher armed right after a turn ignores tasks that already finished in-turn (no holder, log idle), instead of waking the model to report them; reload re-arms still report tasks that finished while OMP was down (background) [upstreamable]
-- omp: write ACP and stream-json stall and timeout events to the default error-only log, keeping the toast (logging) [upstreamable]
-- omp: load on OMP 19.2, which refuses `@earendil-works/pi-tui` anywhere in an extension's import graph: tool and card renders return width-wrapped rows objects, the `/agy` settings menu, engine picker and artifact/task browsers use OMP's native selector, and the pi dialog kit loads only under pi (load)
-- omp: keep OMP 19.1 text wrapping by falling back from `/text/width` to the old root helper; CI tests 19.2.1 and the pi-only legacy modules are structurally typed (load)
-- omp: add the `smoke:pi` npm script the contributor guides document; it runs `scripts/smoke-in-pi.sh` (packaging) [upstreamable]
-- omp: show each `/agy` settings row's current value in its label on OMP 19.2: OMP's selector hides option descriptions once the list overflows, so Enter cycled values with no visible change (load)
-- omp: OMP one-shot calls (titles, compaction and branch summaries) send their system prompt even with `systemPrompt: off`; it holds their instructions, and without it agy treated the material as a task, so OMP 19.2 title calls ran the session's work with native tools and returned no title (oneshot)
-- omp: the `/agy` settings menu no longer saves on Esc: cycled values stay local and leaving with changes asks Save / Discard / Keep editing, so browsing the menu cannot rewrite `config.json` (load)
-- omp: defer the ACP idle stall up to the 30-minute cap while agy-native async work (`invoke_subagent`, `send_message`, `swarm`, `schedule`, backgrounded `run_command`/`run_workflow`, or active `manage_subagents` list) or post-thought buffered tool-call generation is running, expose `inactivityTimeoutMin` via `/agy inactivity` and the `/agy` settings menu, and format ACP `stall`/`timeout` warning toasts with the full message instead of raw event names (acp) [upstreamable]
-- omp: OMP compatibility for upstream 1.16–1.17: fold native ACP file reads/edits into compaction `preparation.fileOps` in both inline mode (lightweight non-display custom entry) and cards mode (`custom_message` details), omit the unused `antigravity` replay wrapper tool on OMP ACP (OMP ignores pi 1.x `prepareLoadout`/`exposure`), and admit OMP's `glob` builtin directly in ACP `bridgeTools: "all"` (compaction, catalog)

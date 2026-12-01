@@ -3,6 +3,14 @@ name: Release
 # Releases every pull request merged into main, upstream syncs included
 # (sync-upstream.yml opens those), once CI has passed on the merge commit.
 #
+# Each release commits its CHANGELOG-OMP.md section to main on top of the
+# merge commit ("changelog: <tag> [skip ci]") and tags that commit, so every
+# tagged tree carries its own section. Pushing to main past the required
+# `checks` status needs the RELEASE_TOKEN secret: a fine-grained token (or
+# GitHub App token) with contents: write whose owner may bypass the branch
+# protection. Without it the merge commit is tagged as before and the
+# section waits for a manual `node scripts/omp/changelog.mjs cut`.
+#
 # workflow_run only fires for this file as it exists on main.
 on:
   workflow_run:
@@ -37,6 +45,8 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0 # tags for the release number
+          # Pushes (changelog commit, tags, bundle tag) use this token.
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
 
       - name: Configure git identity for the tag
         run: |
@@ -72,10 +82,16 @@ jobs:
           tag="v${version}-omp.$(( ${last:-0} + 1 ))"
 
           # Release notes: the merged pull request's title, read here from the
-          # API response rather than interpolated into a script.
+          # API response rather than interpolated into a script, and the
+          # CHANGELOG-OMP.md Unreleased entries new since the previous release.
+          # A notes failure never blocks the release.
           notes="$RUNNER_TEMP/notes.md"
           {
             echo "$(jq -r '.title' <<<"$pr_json") (#${pr})"
+            echo
+            echo "### Changes"
+            echo
+            node scripts/omp/changelog.mjs notes --ref "$SHA" || echo "_Changelog entries unavailable; see CHANGELOG-OMP.md._"
             echo
             echo "Install: \`omp plugin install github:${GITHUB_REPOSITORY}#${tag}\` (or \`#latest\`)."
           } >"$notes"
@@ -88,15 +104,40 @@ jobs:
           } >>"$GITHUB_OUTPUT"
           echo "Releasing #${pr} (${SHA}) as ${tag}"
 
-      - name: Tag the release and move latest
+      - name: Commit the changelog section, tag the release and move latest
         if: steps.decide.outputs.release == 'true'
         env:
           TAG: ${{ steps.decide.outputs.tag }}
+          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
         run: |
-          git tag -a "$TAG" -m "$TAG" "$SHA"
           # `latest` follows the newest release; `omp plugin upgrade` re-resolves it.
-          git tag -f -a latest -m "latest: $TAG" "$SHA"
-          git push --atomic origin "refs/tags/${TAG}" "+refs/tags/latest"
+          tag_and_push() {
+            git tag -f -a "$TAG" -m "$TAG" "$1"
+            git tag -f -a latest -m "latest: $TAG" "$1"
+            shift
+            git push --atomic origin "$@" "refs/tags/${TAG}" "+refs/tags/latest"
+          }
+          if [ "$HAS_RELEASE_TOKEN" != "true" ]; then
+            echo "::warning::RELEASE_TOKEN is not set: tagging ${SHA} without its changelog section; run 'node scripts/omp/changelog.mjs cut' in a later pull request."
+            tag_and_push "$SHA"
+            exit 0
+          fi
+          node scripts/omp/changelog.mjs cut --pending "$TAG"
+          if git diff --quiet -- CHANGELOG-OMP.md; then
+            tag_and_push "$SHA"
+            exit 0
+          fi
+          git add CHANGELOG-OMP.md
+          # [skip ci]: no CI run on this commit, so it never starts a release of its own.
+          git commit -q -m "changelog: ${TAG} [skip ci]"
+          # Atomic: main never gains a changelog commit without its tag. A merge
+          # landing since the decide step rejects the main update and the whole
+          # push; the merge commit is tagged instead and the next release's
+          # `cut --pending` writes this section too.
+          if ! tag_and_push "$(git rev-parse HEAD)" "HEAD:refs/heads/main"; then
+            echo "::warning::main moved past ${SHA}; tagging it without its changelog commit."
+            tag_and_push "$SHA"
+          fi
 
       - name: Publish the GitHub release
         if: steps.decide.outputs.release == 'true'
