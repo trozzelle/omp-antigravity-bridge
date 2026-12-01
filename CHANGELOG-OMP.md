@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: emit `toolcall_delta` with the serialized JSON arguments between `toolcall_start` and `toolcall_end` so streaming argument consumers (OMP's `edit` tool via `openArgStream`) receive the payload instead of parsing an empty buffer (provider) [upstreamable]
 
 ## v1.17.2-omp.2 - 2026-12-01
 
