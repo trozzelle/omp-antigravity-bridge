@@ -177,6 +177,24 @@ describe("OMP system prompt reduction", () => {
 });
 
 describe("OMP context in a provider turn", () => {
+	const TURN_ENV_KEYS = ["PI_CODING_AGENT_DIR", "AGY_BRIDGE_TOOLS", "AGY_SYSTEM_PROMPT", "AGY_DIGEST"] as const;
+	const savedTurnEnv = new Map<string, string | undefined>(TURN_ENV_KEYS.map((k) => [k, process.env[k]]));
+	let agentTmp: string;
+
+	beforeEach(() => {
+		agentTmp = fs.mkdtempSync(path.join(os.tmpdir(), "omp-context-agent-"));
+		for (const k of TURN_ENV_KEYS) delete process.env[k];
+		process.env.PI_CODING_AGENT_DIR = agentTmp;
+	});
+
+	afterEach(() => {
+		for (const [k, v] of savedTurnEnv) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+		fs.rmSync(agentTmp, { recursive: true, force: true });
+	});
+
 	it("delivers the reduced system prompt on a fresh conversation", async () => {
 		const { request } = await runAcpTurn(
 			ompContext({ systemPrompt: OMP_SYSTEM_PROMPT, tools: OMP_TOOLS, messages: [ompUser("Reply with exactly: PONG")] }),
@@ -225,12 +243,15 @@ describe("OMP context in a provider turn", () => {
 
 		it("still stages the tool-priority note as the carrier agent on stream-json", async () => {
 			const root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-agents-"));
-			process.env.AGY_AGENTS_ROOT = root;
-			const { request } = await runAcpTurn(bare, () => false, "stream-json");
-			expect(request?.prompt).toBe("Reply with exactly: PONG");
-			const agentMd = fs.readFileSync(path.join(root, request?.agent ?? "missing", "agent.md"), "utf8");
-			expect(agentMd.endsWith(`\n---\n\n${SYSTEM_PROMPT_PREAMBLE}\n\n${TOOL_PRIORITY_NOTE}\n`)).toBe(true);
-			fs.rmSync(root, { recursive: true, force: true });
+			try {
+				process.env.AGY_AGENTS_ROOT = root;
+				const { request } = await runAcpTurn(bare, () => false, "stream-json");
+				expect(request?.prompt).toBe("Reply with exactly: PONG");
+				const agentMd = fs.readFileSync(path.join(root, request?.agent ?? "missing", "agent.md"), "utf8");
+				expect(agentMd.endsWith(`\n---\n\n${SYSTEM_PROMPT_PREAMBLE}\n\n${TOOL_PRIORITY_NOTE}\n`)).toBe(true);
+			} finally {
+				fs.rmSync(root, { recursive: true, force: true });
+			}
 		});
 	});
 

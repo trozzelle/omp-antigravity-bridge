@@ -125,10 +125,10 @@ import { Type } from "typebox";
 import { patchStatus, restorePatch } from "../src/patch-cleanup.js";
 import { withDialogLock } from "../src/dialog-lock.js";
 import {
-	NATIVE_EVENT_CARD, NATIVE_STEPS_ROW_ID, POLL_RUN_CARD, acpPermissionPolicy, applySettingsChange, collectOmpNativeFileOps, createOmpOneshots, effectiveGateMode, emitDisplayCard, importLegacyDialogs, isOmpHost,
-	isOmpWorkerRealm, nativeEventSummary, nativeStepMode, nativeStepTrace, nativeStepsPickerRows, nativeStepsSettingsRows, ompRefusesPatchCleanup, ompSettingsMenu,
-	ompSessionKind, pollRunSummary, readOmpApprovalSettings, recordOmpNativeFileOp, registerCardContextFilter, registerCardRenderers, runStepsCommand, sessionKindOf,
-	setupOmpHost, shouldRegisterReplayWrapper, showReport, toNativeSteps, watchOmpModelChanges, wireOmpApprovalGate, type DialogRow, type NativeSteps, type SessionKind,
+	POLL_RUN_CARD, acpPermissionPolicy, applySettingsChange, collectOmpNativeFileOps, createOmpOneshots, effectiveGateMode, emitDisplayCard, emitNativeEventStep, importLegacyDialogs, isOmpHost,
+	isOmpWorkerRealm, nativeStepMode, nativeStepsPickerRows, nativeStepsSettingsRows, ompRefusesPatchCleanup, ompSettingsMenu,
+	ompSessionKind, pollRunSummary, readOmpApprovalSettings, registerCardContextFilter, registerCardRenderers, runStepsCommand, sessionKindOf,
+	setupOmpHost, shouldRegisterReplayWrapper, showReport, watchOmpModelChanges, wireOmpApprovalGate, type DialogRow, type NativeSteps, type SessionKind,
 } from "../src/omp/index.js";
 
 // Claim the AskAntigravity tool for this process. pi-ask-antigravity (if also
@@ -504,11 +504,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			command: event.command?.slice(0, 500),
 			query: event.query?.slice(0, 500),
 		};
-		if (mode === "inline") {
-			recordOmpNativeFileOp(pi, bounded);
-			return nativeStepTrace(bounded);
-		}
-		emitDisplayCard(pi, NATIVE_EVENT_CARD, bounded, nativeEventSummary(bounded));
+		return emitNativeEventStep(pi, mode, bounded);
 	};
 	// Native re-exec only emits for builtins actually active in the session;
 	// anything else (or an unknown name) falls back to the wrapper card.
@@ -695,8 +691,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		try {
 			// Native ACP activity lives only in display entries the summarizer
 			// never sees; fileOps is what carries it into the summary (#32).
-			// Older peer builds may omit branchEntries despite the type (#32).
-			collectOmpNativeFileOps(event.branchEntries ?? [], event.preparation.fileOps);
+			// Older peer builds may omit branchEntries or preparation.fileOps (#32).
+			if (event.preparation?.fileOps) collectOmpNativeFileOps(event.branchEntries ?? [], event.preparation.fileOps);
 		} catch (err) {
 			fileLog.log("native-fileops-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
 		}
@@ -782,7 +778,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// Same condition listTools uses to offer activate_skill.
 		skillsToolOffered: () => bridgeSkillCount > 0 && loadConfig().bridgeTools !== "none",
 	});
-	const oneshots = createOmpOneshots(engine, streamHome.isolated, { entries, store, log: fileLog.log.bind(fileLog), driverLog: streamDriver.log });
+	const oneshots = createOmpOneshots(engine, streamHome.isolated, {
+		entries,
+		store,
+		log: fileLog.log.bind(fileLog),
+		driverLog: streamDriver.log,
+		gateUnavailable: () => gateUnavailable,
+	});
 
 	const joinRealm = (kind: SessionKind) =>
 		realm.join({

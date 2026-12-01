@@ -8,6 +8,7 @@ import {
 	POLL_RUN_CARD,
 	emitDisplayCard,
 	nativeEventSummary,
+	nativeStepTrace,
 	pollRunSummary,
 	registerCardRenderers,
 	renderNativeEventCard,
@@ -181,6 +182,39 @@ describe("card summaries", () => {
 			"[agy-native-event] ✗ run_command ls -la",
 		);
 		expect(nativeEventSummary({ name: "list_dir", status: "completed" })).toBe("[agy-native-event] ✓ list_dir");
+		expect(
+			nativeEventSummary({
+				name: "grep_search",
+				status: "completed",
+				query: "foo\nbar",
+				command: "rg foo",
+			}),
+		).toBe("[agy-native-event] ✓ grep_search foo");
+	});
+
+	test("query takes precedence over command/output and is sanitized in cards and inline traces", () => {
+		const card = draw(
+			renderNativeEventCard(
+				{
+					name: "grep_search",
+					status: "completed",
+					query: "needle\x07\r\nsecond",
+					command: "ignored-cmd",
+					output: "ignored-out",
+				},
+				false,
+				theme,
+			),
+		);
+		expect(card).toEqual(["<success>✓</success> <toolTitle>grep_search</toolTitle> <muted>needle</muted>"]);
+		expect(
+			nativeStepTrace({
+				name: "grep_search",
+				status: "completed",
+				query: "find `ticks`\x1b[31m\nnext",
+				output: "matches",
+			}),
+		).toBe("\n✓ grep_search `` find `ticks`[31m ``\n\n");
 	});
 
 	test("poll-run summary carries target, count and failure", () => {

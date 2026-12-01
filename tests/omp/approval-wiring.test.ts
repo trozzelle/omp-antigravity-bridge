@@ -14,7 +14,10 @@ import { logsDir } from "../../src/config.js";
 import { bridgeMcpConfigDir } from "../../src/mcp-server.js";
 import { OMP_APPROVAL_TOOL_NAME } from "../../src/omp/approval-tool.js";
 import { __setHostForTests } from "../../src/omp/host.js";
+import { createOneshotProvider } from "../../src/omp/oneshot-driver.js";
 import { __resetRealmForTests, approvalHookScriptPath } from "../../src/runtime.js";
+import { SessionStore } from "../../src/sessions.js";
+import { model, ompContext, ompUser } from "./fixtures/omp-context.js";
 
 const FAKE_ACP_SERVER = fileURLToPath(new URL("../helpers/fake-acp-server.mjs", import.meta.url));
 
@@ -71,7 +74,10 @@ beforeEach(() => {
 	const bin = path.join(tmp, "bin", "agy");
 	fs.mkdirSync(path.dirname(bin), { recursive: true });
 	fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = "acp" ] && exec "${process.execPath}" "${FAKE_ACP_SERVER}"\nexit 1\n`, { mode: 0o755 });
-	process.env.HOME = path.join(tmp, "home");
+	const home = path.join(tmp, "home");
+	fs.mkdirSync(home, { recursive: true });
+	process.env.HOME = home;
+	vi.spyOn(os, "homedir").mockReturnValue(home);
 	process.env.PI_CODING_AGENT_DIR = path.join(tmp, "agent");
 	process.env.AGY_BIN = bin;
 	process.env.AGY_ENGINE = "acp";
@@ -126,4 +132,46 @@ describe("approval-gate wiring", () => {
 		await pi.shutdown();
 		expect(fs.existsSync(script)).toBe(false);
 	}, 30_000);
+
+	it("OMP: a non-first realm session stages hooks when the first session started with gateMode off", async () => {
+		__setHostForTests("omp");
+		process.env.AGY_APPROVALS = "off";
+		const first = session("main");
+		await first.start();
+		const script = approvalHookScriptPath();
+		const hooks = path.join(bridgeMcpConfigDir(), ".agents", "hooks.json");
+		expect(fs.existsSync(hooks)).toBe(false);
+
+		process.env.AGY_APPROVALS = "shadow";
+		const second = session("sub");
+		await second.start();
+		try {
+			expect(fs.existsSync(script)).toBe(true);
+			expect(fs.existsSync(hooks)).toBe(true);
+			expect(second.approvalTools()).toEqual([OMP_APPROVAL_TOOL_NAME]);
+		} finally {
+			await second.shutdown();
+			await first.shutdown();
+		}
+	}, 30_000);
+
+	it("OMP: createOneshotProvider refuses turns fail-closed when gateUnavailable is set", async () => {
+		__setHostForTests("omp");
+		const oneshot = createOneshotProvider({
+			entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
+			store: new SessionStore(path.join(tmp, "sessions.json")),
+			log: () => {},
+			gateUnavailable: () => "MCP listener failed: EACCES",
+		});
+		try {
+			const msg = await oneshot
+				.streamSimple(model, ompContext({ messages: [ompUser("side turn")] }), { sessionId: "sid:side:1" })
+				.result();
+			expect(msg.stopReason).toBe("error");
+			expect(msg.errorMessage).toContain("approval gate is required but not active");
+			expect(msg.errorMessage).toContain("MCP listener failed: EACCES");
+		} finally {
+			await oneshot.close();
+		}
+	});
 });

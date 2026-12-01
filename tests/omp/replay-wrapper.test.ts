@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import bridgeExtension from "../../extensions/index.js";
 import { __setHostForTests } from "../../src/omp/host.js";
@@ -14,27 +14,38 @@ import { __resetRealmForTests } from "../../src/runtime.js";
 
 describe("antigravity replay wrapper registration across hosts and engines", () => {
 	let tmp: string;
+	const savedHome = process.env.HOME;
 	const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
 	const savedEngine = process.env.AGY_ENGINE;
 	const savedBin = process.env.AGY_BIN;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		tmp = fs.mkdtempSync(path.join(os.tmpdir(), "omp-replay-wrapper-"));
+		const home = path.join(tmp, "home");
+		fs.mkdirSync(home, { recursive: true });
+		process.env.HOME = home;
+		vi.spyOn(os, "homedir").mockReturnValue(home);
 		process.env.PI_CODING_AGENT_DIR = path.join(tmp, "agent");
 		process.env.AGY_BIN = path.join(tmp, "no-such-agy");
-		__resetRealmForTests();
+		await __resetRealmForTests();
 	});
 
 	afterEach(async () => {
-		await __resetRealmForTests();
-		__setHostForTests(undefined);
-		if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-		else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
-		if (savedEngine === undefined) delete process.env.AGY_ENGINE;
-		else process.env.AGY_ENGINE = savedEngine;
-		if (savedBin === undefined) delete process.env.AGY_BIN;
-		else process.env.AGY_BIN = savedBin;
-		fs.rmSync(tmp, { recursive: true, force: true });
+		try {
+			await __resetRealmForTests();
+		} finally {
+			__setHostForTests(undefined);
+			vi.restoreAllMocks();
+			if (savedHome === undefined) delete process.env.HOME;
+			else process.env.HOME = savedHome;
+			if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+			if (savedEngine === undefined) delete process.env.AGY_ENGINE;
+			else process.env.AGY_ENGINE = savedEngine;
+			if (savedBin === undefined) delete process.env.AGY_BIN;
+			else process.env.AGY_BIN = savedBin;
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
 	});
 
 	async function registeredTools(host: "omp" | "pi", engine: "acp" | "stream-json"): Promise<string[]> {

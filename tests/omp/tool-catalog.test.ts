@@ -138,6 +138,12 @@ describe("OMP bridge catalog selection", () => {
 		const res = parseBridgeCallRequest({ name: "resolve", arguments_json: '{"reason":"ship it"}' }, authorized);
 		expect(res.ok).toBe(false);
 	});
+
+	it("keeps glob out of codemode mode and respects active/hidden filters on OMP ACP", () => {
+		expect(names(bridgedPiTools(ompTools, active, "codemode", new Set(), "acp"))).not.toContain("glob");
+		expect(names(bridgedPiTools(ompTools, active, "all", new Set(["glob"]), "acp"))).not.toContain("glob");
+		expect(names(bridgedPiTools(ompTools, active.filter((n) => n !== "glob"), "all", new Set(), "acp"))).not.toContain("glob");
+	});
 });
 
 describe("pi catalog selection is unchanged", () => {
@@ -153,5 +159,10 @@ describe("pi catalog selection is unchanged", () => {
 		expect(names(bridgedPiTools(piTools, names(piTools), "mcp", new Set(), "stream-json"))).toEqual(["mcp:files"]);
 		expect(names(bridgedPiTools(piTools, names(piTools), "all", new Set(), "stream-json"))).toEqual(["mcp:files", "odd", "resolve"]);
 		expect(names(bridgedPiTools(piTools, names(piTools), "all", new Set(), "acp"))).toEqual(["mcp:files", "odd", "resolve"]);
+		// An extension tool named "glob" under pi stays proxied, never promoted to direct.
+		const extGlob: BridgeToolInfo[] = [{ name: "glob", sourceInfo: { source: "extension", path: "/w/glob.ts" } }];
+		const { direct, proxied } = partitionBridgeTools(extGlob);
+		expect(names(direct)).toEqual([]);
+		expect(names(proxied)).toEqual(["glob"]);
 	});
 });
