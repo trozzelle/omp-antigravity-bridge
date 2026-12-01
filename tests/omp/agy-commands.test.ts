@@ -130,9 +130,10 @@ describe("/agy tasks and /agy artifacts conversation resolution", () => {
 });
 
 describe("/agy settings on OMP 19.2", () => {
-	it("cycles a setting with the native selector, reopens on that row and saves it when the picker closes", async () => {
+	/** Runs /agy settings on the native selector; `answers` are option-label
+	 *  prefixes in order, undefined = esc. */
+	async function runSettings(answers: Array<string | undefined>) {
 		const notes: Array<{ message: string; level: string }> = [];
-		const answers = ["Context digest", undefined];
 		const selections: Array<Array<{ label: string; description?: string }>> = [];
 		const initialIndices: Array<number | undefined> = [];
 		const ui = {
@@ -145,7 +146,9 @@ describe("/agy settings on OMP 19.2", () => {
 				selections.push(options);
 				initialIndices.push(dialogOptions?.initialIndex);
 				const prefix = answers.shift();
-				return prefix === undefined ? undefined : options.find(option => option.label.startsWith(`${prefix} `))?.label;
+				return prefix === undefined
+					? undefined
+					: options.find(option => option.label === prefix || option.label.startsWith(`${prefix} `))?.label;
 			},
 		};
 		const agy = await loadAgyCommand();
@@ -156,16 +159,70 @@ describe("/agy settings on OMP 19.2", () => {
 			ui,
 			sessionManager: { getSessionId: () => SESSION_ID, getEntries: () => [] },
 		});
+		const savedConfig = JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8"));
+		return { notes, selections, initialIndices, savedConfig };
+	}
 
-		expect(selections).toHaveLength(2);
-		const digestIndex = (labels: Array<{ label: string }> | undefined) =>
-			labels?.findIndex(option => option.label.startsWith("Context digest ")) ?? -1;
+	const digestIndex = (labels: Array<{ label: string }> | undefined) =>
+		labels?.findIndex(option => option.label.startsWith("Context digest ")) ?? -1;
+
+	it("cycles a setting with the native selector, reopens on that row and saves it once confirmed", async () => {
+		const { notes, selections, initialIndices, savedConfig } = await runSettings(["Context digest", undefined, "Save changes"]);
+		expect(selections).toHaveLength(3);
 		expect(selections[0]?.[digestIndex(selections[0])]?.label).toMatch(/^Context digest +on$/);
 		expect(selections[1]?.[digestIndex(selections[1])]?.label).toMatch(/^Context digest +off$/);
-		expect(initialIndices).toEqual([0, digestIndex(selections[1])]);
-		const savedConfig = JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8"));
+		expect(initialIndices.slice(0, 2)).toEqual([0, digestIndex(selections[1])]);
 		expect(savedConfig.digest).toBe(false);
 		expect(notes.some(note => note.message === "Saved: digest=off")).toBe(true);
+	});
+
+	it("leaves config.json untouched when the cycled values are discarded", async () => {
+		const { notes, savedConfig } = await runSettings(["Turn time cap", undefined, "Discard changes"]);
+		expect(savedConfig).toEqual({ engine: "acp" });
+		expect(notes.some(note => note.message.startsWith("Saved:"))).toBe(false);
+	});
+
+	it("exposes Inactivity stall cap in /agy settings and saves confirmed changes", async () => {
+		const { notes, savedConfig } = await runSettings(["Inactivity stall cap", undefined, "Save changes"]);
+		expect(savedConfig.inactivityTimeoutMin).toBe(10);
+		expect(notes.some(note => note.message === "Saved: inactivity cap=10m")).toBe(true);
+	});
+
+	it("supports /agy inactivity <1-1440|off> subcommand", async () => {
+		const notes: Array<{ message: string; level: string }> = [];
+		const agy = await loadAgyCommand();
+		const ctx = {
+			mode: "tui",
+			hasUI: true,
+			cwd: root,
+			ui: { notify: (message: string, level: string) => notes.push({ message, level }) },
+			sessionManager: { getSessionId: () => SESSION_ID, getEntries: () => [] },
+		};
+		await agy("inactivity", ctx);
+		expect(notes.at(-1)?.message).toContain("Inactivity stall cap: 5m");
+
+		await agy("inactivity 15", ctx);
+		expect(JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8")).inactivityTimeoutMin).toBe(15);
+		expect(notes.at(-1)?.message).toContain("15m");
+
+		await agy("inactivity off", ctx);
+		expect(JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8")).inactivityTimeoutMin).toBe(0);
+		expect(notes.at(-1)?.message).toContain("disabled");
+
+		await agy("inactivity nope", ctx);
+		expect(notes.at(-1)?.level).toBe("error");
+		expect(JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8")).inactivityTimeoutMin).toBe(0);
+	});
+
+	it("formats ACP and stream-json stall/timeout warning toasts cleanly", async () => {
+		const { formatWarningToast } = await import("../../extensions/index.js");
+		expect(formatWarningToast("stall")).toBe("Antigravity stalled with no output; the turn was stopped");
+		expect(formatWarningToast("stall:t1")).toBe("Antigravity stalled with no output; the turn was stopped");
+		expect(formatWarningToast("timeout")).toBe("Antigravity turn timed out");
+		expect(formatWarningToast("timeout:t1")).toBe("Antigravity turn timed out");
+		expect(formatWarningToast("abort:1")).toBeUndefined();
+		expect(formatWarningToast("connection-exited")).toBeUndefined();
+		expect(formatWarningToast("turn-end")).toBe("Antigravity warning: turn-end");
 	});
 });
 

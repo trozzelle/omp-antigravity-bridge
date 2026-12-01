@@ -10,6 +10,7 @@ export interface PendingConfig {
 	defaultModel?: string;
 	defaultThinking?: ThinkingTier;
 	turnTimeoutMin?: number;
+	inactivityTimeoutMin?: number;
 	askTool?: boolean;
 	webTools?: boolean;
 	bridgeTools?: BridgeTools;
@@ -38,6 +39,8 @@ export function applySettingsChange(pending: PendingConfig, id: string, newValue
 		pending.bridgeTools = newValue as BridgeTools;
 	} else if (id === "turn-cap") {
 		pending.turnTimeoutMin = Number(newValue);
+	} else if (id === "inactivity-cap") {
+		pending.inactivityTimeoutMin = Number(newValue);
 	} else if (id === "digest") {
 		pending.digest = newValue === "on";
 	} else if (id === "system-prompt") {

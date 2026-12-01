@@ -55,6 +55,7 @@ import fs from "node:fs";
 import readline from "node:readline";
 
 const scenario = process.env.ACP_FAKE_SCENARIO || "happy";
+const fakeSteps = process.env.ACP_FAKE_STEPS ? JSON.parse(process.env.ACP_FAKE_STEPS) : [];
 const sessionId = "fake-session-0001";
 let pendingPromptId = null;
 let streaming = false;
@@ -455,6 +456,24 @@ async function streamPrompt() {
   streaming = true;
   promptCount += 1;
   if (scenario === "slow") return; // never emits, never completes
+  if (scenario === "thought-hang" || scenario === "text-hang") {
+    // Model streams thinking (then optionally text) and goes silent while
+    // buffering a large tool call or stalling mid-prose.
+    notifyThoughtChunk("Planning a large kernel write...");
+    if (scenario === "text-hang") notifyChunk("Starting prose output...");
+    const completeMs = Number(process.env.ACP_FAKE_COMPLETE_MS || "0");
+    if (completeMs > 0) {
+      const t = setTimeout(() => {
+        notifyChunk("Done writing file.");
+        if (pendingPromptId !== null) {
+          result(pendingPromptId, { stopReason: "end_turn" });
+          pendingPromptId = null;
+        }
+      }, completeMs);
+      timers.push(t);
+    }
+    return;
+  }
   if (scenario === "tool-hang") {
     // A native tool (long foreground run_command) opens and never reports
     // back: agy sends no frames while the tool runs.
@@ -473,6 +492,88 @@ async function streamPrompt() {
         },
       },
     });
+    return;
+  }
+  if (scenario === "async-tool-hang") {
+    // One or more tool calls complete immediately (dropping pendingTools to 0)
+    // and the turn then goes silent waiting for async background work.
+    for (let i = 0; i < fakeSteps.length; i += 1) {
+      const step = fakeSteps[i];
+      const toolCallId = `async-${i + 1}`;
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId,
+          update: {
+            toolCallId,
+            ...(step.omitName ? {} : { name: step.name }),
+            title: step.title ?? `Running ${step.name}`,
+            kind: step.kind ?? "other",
+            status: "pending",
+            rawInput: step.args ?? {},
+            ...(step.mcpServer ? { _meta: { mcp: { server: step.mcpServer, tool: step.name } } } : {}),
+            sessionUpdate: "tool_call",
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId,
+          update: {
+            toolCallId,
+            status: step.status ?? "completed",
+            ...(step.output !== undefined ? { content: [{ type: "content", content: { type: "text", text: step.output } }] } : {}),
+            ...(step.mcpServer ? { _meta: { mcp: { server: step.mcpServer, tool: step.name } } } : {}),
+            sessionUpdate: "tool_call_update",
+          },
+        },
+      });
+    }
+    notifyChunk("Waiting on background work...");
+    const delayedKillMs = Number(process.env.ACP_FAKE_DELAYED_KILL_MS || "0");
+    if (delayedKillMs > 0) {
+      const t = setTimeout(() => {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              toolCallId: "delayed-kill",
+              name: "manage_subagents",
+              title: "Running manage_subagents",
+              kind: "other",
+              status: "pending",
+              rawInput: { Action: "kill_all" },
+              sessionUpdate: "tool_call",
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { toolCallId: "delayed-kill", status: "completed", sessionUpdate: "tool_call_update" },
+          },
+        });
+      }, delayedKillMs);
+      timers.push(t);
+    }
+    const completeMs = Number(process.env.ACP_FAKE_COMPLETE_MS || "0");
+    if (completeMs > 0) {
+      const t = setTimeout(() => {
+        notifyChunk(" Background work finished.");
+        if (pendingPromptId !== null) {
+          result(pendingPromptId, { stopReason: "end_turn" });
+          pendingPromptId = null;
+        }
+      }, completeMs);
+      timers.push(t);
+    }
     return;
   }
   if (scenario === "cancel") {

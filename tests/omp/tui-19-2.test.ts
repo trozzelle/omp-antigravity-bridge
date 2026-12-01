@@ -101,7 +101,7 @@ describe("OMP 19.2 native browsers", () => {
 });
 
 describe("OMP settings menu", () => {
-	it("shows each row's value in its label, which survives OMP hiding descriptions, and cycles it on enter", async () => {
+	it("shows each row's value in its label, which survives OMP hiding descriptions, and cycles it on enter without asking when nothing changed net", async () => {
 		const shown: string[][] = [];
 		const picks = [1, 1, undefined];
 		const ui = {
@@ -123,7 +123,7 @@ describe("OMP settings menu", () => {
 			onChange: (id, value) => changes.push([id, value]),
 		});
 		expect(resolved).toBeUndefined();
-		expect(changes).toEqual([["digest", "off"], ["digest", "on"]]);
+		expect(changes).toEqual([]);
 		expect(shown.map((labels) => labels[1])).toEqual(["Context digest  on", "Context digest  off", "Context digest  on"]);
 		expect(shown[0]?.[0]).toBe("Switch engine   acp");
 	});
@@ -132,6 +132,119 @@ describe("OMP settings menu", () => {
 		const ui = { select: async (_title: string, options: SelectOption[]) => options[0]?.label };
 		const rows = [{ id: "engine", label: "Switch engine", currentValue: "acp" }];
 		await expect(ompSettingsMenu(ui, { title: "t", subtitle: "", rows, onChange: () => {} })).resolves.toBe("engine");
+	});
+
+	/** A menu with one cycling row; `answers` are picked option labels, undefined = esc. */
+	async function runMenu(answers: Array<string | undefined>) {
+		const titles: string[] = [];
+		const changes: Array<[string, string]> = [];
+		const ui = {
+			select: async (title: string, options: SelectOption[]) => {
+				titles.push(title);
+				const answer = answers.shift();
+				return answer === undefined ? undefined : options.find((option) => option.label.startsWith(answer))?.label;
+			},
+		};
+		const resolved = await ompSettingsMenu(ui, {
+			title: "Antigravity provider",
+			subtitle: "",
+			rows: [
+				{ id: "engine", label: "Switch engine", currentValue: "acp" },
+				{ id: "turn-cap", label: "Turn time cap", currentValue: "0", values: ["0", "1", "5"] },
+			],
+			onChange: (id, value) => changes.push([id, value]),
+		});
+		return { resolved, changes, titles, unanswered: answers.length };
+	}
+
+	it("asks before saving on esc and reports only the confirmed net change", async () => {
+		const run = await runMenu(["Turn time cap", undefined, "Save changes"]);
+		expect(run.titles[2]).toBe("Antigravity provider: save 1 changed setting?\nTurn time cap: 0 → 1");
+		expect(run.changes).toEqual([["turn-cap", "1"]]);
+		expect(run.resolved).toBeUndefined();
+	});
+
+	it("discards cycled values on Discard changes", async () => {
+		const run = await runMenu(["Turn time cap", undefined, "Discard changes"]);
+		expect(run.changes).toEqual([]);
+		expect(run.resolved).toBeUndefined();
+	});
+
+	it("returns to the menu on Keep editing or esc in the confirmation", async () => {
+		const run = await runMenu(["Turn time cap", undefined, "Keep editing", undefined, undefined, "Turn time cap", "Turn time cap", undefined]);
+		expect(run.changes).toEqual([]);
+		expect(run.unanswered).toBe(0);
+	});
+
+	it("asks before opening a value-less row with pending changes", async () => {
+		const run = await runMenu(["Turn time cap", "Switch engine", "Save changes"]);
+		expect(run.changes).toEqual([["turn-cap", "1"]]);
+		expect(run.resolved).toBe("engine");
+	});
+
+	it("opens a value-less row without saving on Discard changes and pluralizes multiple changes", async () => {
+		const discard = await runMenu(["Turn time cap", "Switch engine", "Discard changes"]);
+		expect(discard.changes).toEqual([]);
+		expect(discard.resolved).toBe("engine");
+
+		const titles: string[] = [];
+		const changes: Array<[string, string]> = [];
+		const answers: Array<string | undefined> = ["Turn time cap", "Context digest", undefined, "Save changes"];
+		const ui = {
+			select: async (title: string, options: SelectOption[]) => {
+				titles.push(title);
+				const answer = answers.shift();
+				return answer === undefined ? undefined : options.find((o) => o.label.startsWith(answer))?.label;
+			},
+		};
+		await ompSettingsMenu(ui, {
+			title: "Antigravity provider",
+			subtitle: "",
+			rows: [
+				{ id: "turn-cap", label: "Turn time cap", currentValue: "0", values: ["0", "1"] },
+				{ id: "digest", label: "Context digest", currentValue: "on", values: ["on", "off"] },
+			],
+			onChange: (id, value) => changes.push([id, value]),
+		});
+		expect(titles.at(-1)).toBe(
+			"Antigravity provider: save 2 changed settings?\nTurn time cap: 0 → 1\nContext digest: on → off",
+		);
+		expect(changes).toEqual([
+			["turn-cap", "1"],
+			["digest", "off"],
+		]);
+	});
+
+	it("leaves caller-owned rows unmodified on Discard changes and terminates if the UI keeps returning undefined", async () => {
+		const rows = [{ id: "turn-cap", label: "Turn time cap", currentValue: "0", values: ["0", "1", "5"] }];
+		const discardAnswers: Array<string | undefined> = ["Turn time cap", undefined, "Discard changes"];
+		const discardUi = {
+			select: async (_title: string, options: SelectOption[]) => {
+				const answer = discardAnswers.shift();
+				return answer === undefined ? undefined : options.find((o) => o.label.startsWith(answer))?.label;
+			},
+		};
+		await ompSettingsMenu(discardUi, { title: "t", subtitle: "", rows, onChange: () => {} });
+		expect(rows[0]!.currentValue).toBe("0");
+
+		// A torn-down UI returning undefined forever after an edit must not spin forever.
+		let calls = 0;
+		const deadUi = {
+			select: async (_title: string, options: SelectOption[]) => {
+				calls += 1;
+				return calls === 1 ? options[0]!.label : undefined;
+			},
+		};
+		const changes: Array<[string, string]> = [];
+		const resolved = await ompSettingsMenu(deadUi, {
+			title: "t",
+			subtitle: "",
+			rows,
+			onChange: (id, value) => changes.push([id, value]),
+		});
+		expect(resolved).toBeUndefined();
+		expect(changes).toEqual([]);
+		expect(calls).toBeLessThan(20);
 	});
 });
 

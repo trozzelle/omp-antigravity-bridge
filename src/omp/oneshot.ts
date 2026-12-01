@@ -51,3 +51,17 @@ export function isEphemeralCall(
 		isSideTurnSession(options?.sessionId)
 	);
 }
+
+/** `config` for this call, with the system prompt forced on for OMP one-shot
+ *  calls. Title, compaction and branch-summary calls carry their whole job in
+ *  `systemPrompt` (the user message is only the material), so dropping it under
+ *  `/agy system-prompt off`, which is meant for the agent loop's prompt, made
+ *  agy treat the material as a task: a title call ran the session's work with
+ *  native tools and returned no title. Unchanged under pi. */
+export function withOneshotSystemPrompt<C extends { systemPrompt: boolean }>(
+	config: C,
+	context: TranscriptContext,
+	options: unknown,
+): Omit<C, "systemPrompt"> & { systemPrompt: boolean } {
+	return !config.systemPrompt && isOmpOneshotCall(context, options) ? { ...config, systemPrompt: true } : config;
+}

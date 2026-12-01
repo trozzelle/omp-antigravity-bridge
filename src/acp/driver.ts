@@ -38,12 +38,56 @@ import type {
 } from "../driver-types.js";
 
 const LIFECYCLE_LIMIT = 24;
-/** Silence ceiling while a native tool call is in flight. agy sends no frames
- *  while a foreground tool runs (zig builds, sleep-and-check waits), so the
- *  idle window alone reads a working tool as a stall and kills agy mid-tool
- *  (inkling2 2026-11-25: 9 kills in one session). Bounded so a tool whose
- *  completion frame was lost cannot hold the turn forever. */
+/** Silence ceiling while a native tool call, async background worker
+ *  (subagent, swarm, background command), or post-thought buffered tool-call
+ *  generation is in flight. agy sends no frames while a foreground tool runs,
+ *  while native subagents work between reactive wakeups, or while buffering
+ *  a large write_file/edit_file tool call's arguments after thinking ends.
+ *  Bounded so a lost completion or dead stream cannot hold the turn forever. */
 const PENDING_TOOL_STALL_CAP_MS = 30 * 60_000;
+
+/** Native tools whose completed call starts/resumes async subagent work that
+ *  keeps session/prompt open waiting for reactive wakeups. */
+const ASYNC_SUBAGENT_TOOLS = new Set(["invoke_subagent", "run_subagent", "browser_subagent", "send_message"]);
+
+function trackAsyncWork(
+	asyncWork: Set<string>,
+	name: string,
+	args: Record<string, unknown>,
+	output: string | undefined,
+): void {
+	if (ASYNC_SUBAGENT_TOOLS.has(name)) {
+		asyncWork.add("subagent");
+		return;
+	}
+	if (name === "schedule") {
+		asyncWork.add(name);
+		return;
+	}
+	const rawAction = typeof args.action === "string" ? args.action : typeof args.Action === "string" ? args.Action : undefined;
+	const action = rawAction?.toLowerCase();
+	if (name === "swarm" && (action === "add" || action === "model")) {
+		asyncWork.add("swarm");
+		return;
+	}
+	if (name === "manage_subagents") {
+		if (action === "kill_all") {
+			asyncWork.delete("subagent");
+		} else if (action === "list" && output) {
+			if (/\b(?:0|no)\s+active\b/i.test(output)) asyncWork.delete("subagent");
+			else if (/\b(?:active subagent|working|running)\b/i.test(output)) asyncWork.add("subagent");
+		}
+		return;
+	}
+	if (args.IsDaemon === true || args.isDaemon === true) return;
+	if (
+		(name === "run_command" || name === "run_workflow" || name === "execute") &&
+		output &&
+		/running as a background task/i.test(output)
+	) {
+		asyncWork.add("background_task");
+	}
+}
 
 export interface AcpDriverOptions {
 	/** agy CLI binary. Tests may substitute node with a fake-server script. */
@@ -65,8 +109,9 @@ export interface AcpDriverOptions {
 	onPermissionRequest?: AcpPermissionHandler;
 	/** Park budget for one permission dialog (tests shrink it). */
 	permissionParkMs?: number;
-	/** Silence ceiling while a native tool call is pending (tests shrink it).
-	 *  Defaults to PENDING_TOOL_STALL_CAP_MS; never below the idle window. */
+	/** Silence ceiling while a native tool call or async background worker is
+	 *  in flight (tests shrink it). Defaults to PENDING_TOOL_STALL_CAP_MS;
+	 *  never below the idle window. */
 	pendingToolStallCapMs?: number;
 	/** Standing policy consulted when the turn is not skipPermissions, or
 	 *  skipPermissions is overridden by gateActive: "auto" answers the first
@@ -132,11 +177,23 @@ interface ActiveTurn {
 	overallRemainingMs: number | null;
 	overallTimer?: ReturnType<typeof setTimeout>;
 	idleTimer?: ReturnType<typeof setTimeout>;
+	/** True when idleTimer was armed with a delay shorter than idleMs (e.g. a
+	 *  final deferral slice); activity must re-arm the full idleMs instead of
+	 *  calling Timeout.refresh(), which retains the shortened delay. */
+	idleShortened: boolean;
 	/** Wall-clock instant of the last session/update frame (or turn start). */
 	lastActivityMs: number;
 	/** toolCallId → tool name + args + optional native diff (diff rides on
 	 *  the pending tool_call frame; updates don't repeat it). */
 	toolCalls: Map<string, { name: string; args: Record<string, unknown>; diff?: AcpEditDiff; mcpServer?: string }>;
+	/** Native async background work launched/observed this turn (subagents,
+	 *  background tasks, swarm, timers) whose initiating tool call already
+	 *  completed while session/prompt stays open waiting for wakeups. */
+	asyncWork: Set<string>;
+	/** Last live session/update kind seen this turn (excludes replay_user).
+	 *  When "thought", agy may be silently buffering a large tool call's JSON
+	 *  arguments after thinking finished (e.g. a multi-minute write_file). */
+	lastUpdateKind: "text" | "thought" | "tool_start" | "tool_done" | "tool_error" | "usage" | null;
 	/** Issue #18 F4: a native tool failed this turn. With an OK stop and no
 	 *  model output the caller would otherwise receive an empty final report
 	 *  (the reporter's stopReason "stop" after a failed run_command). */
@@ -513,6 +570,7 @@ export class AcpDriver implements TurnDriver {
 			turn.abortedBy === null &&
 			turn.textDeltas === 0 &&
 			turn.thoughtDeltas === 0 &&
+			turn.toolBatches === 0 &&
 			turn.toolCalls.size === 0 &&
 			turn.parks === 0;
 		try {
@@ -558,13 +616,17 @@ export class AcpDriver implements TurnDriver {
 		if (!turn || turn.closed) return;
 		if (sessionId !== null && sessionId !== turn.sessionId) return;
 		turn.lastActivityMs = this.#nowMs();
-		if (turn.idleTimer) turn.idleTimer.refresh();
+		if (turn.idleTimer) {
+			if (turn.idleShortened) this.#armIdle(turn);
+			else turn.idleTimer.refresh();
+		}
 		const mapped = mapUpdate(update);
 		if (!mapped) return;
 		switch (mapped.kind) {
 			case "text": {
 				const emit = turn.response.append(mapped.delta);
 				if (emit) {
+					turn.lastUpdateKind = "text";
 					turn.textDeltas += 1;
 					turn.textTokens += estimateTokens(emit);
 					turn.toolBatchOpen = false;
@@ -575,6 +637,7 @@ export class AcpDriver implements TurnDriver {
 			}
 			case "thought": {
 				if (!mapped.delta) return;
+				turn.lastUpdateKind = "thought";
 				turn.thoughtDeltas += 1;
 				turn.thoughtTokens += estimateTokens(mapped.delta);
 				turn.toolBatchOpen = false;
@@ -586,6 +649,7 @@ export class AcpDriver implements TurnDriver {
 				// Occupancy frames are real server data, not the Gate B synthetic:
 				// surface them live so pi's gauge tracks the turn (toPiUsage only
 				// overwrites the fields the activity carries).
+				turn.lastUpdateKind = "usage";
 				turn.contextUsed = mapped.used;
 				this.#emit(turn, { type: "usage", usage: { total_tokens: mapped.used } });
 				return;
@@ -596,6 +660,7 @@ export class AcpDriver implements TurnDriver {
 				// frames. A batch opens on the first tool_call after model output
 				// and only model output closes it, so interleaved completions and
 				// duplicate tool_call frames never split or re-open one.
+				turn.lastUpdateKind = "tool_start";
 				if (!turn.toolBatchOpen) {
 					turn.toolBatches += 1;
 					turn.toolBatchOpen = true;
@@ -606,6 +671,7 @@ export class AcpDriver implements TurnDriver {
 				return;
 			}
 			case "tool_done": {
+				turn.lastUpdateKind = "tool_done";
 				let entry = turn.toolCalls.get(mapped.toolCallId);
 				if (!entry && turn.toolCalls.size === 1) {
 					// The server can finish an approved tool under a different id.
@@ -619,12 +685,15 @@ export class AcpDriver implements TurnDriver {
 				turn.toolCalls.delete(mapped.toolCallId);
 				const name = entry?.name ?? "tool";
 				const args = entry?.args ?? {};
+				const mcpServer = mapped.mcpServer ?? entry?.mcpServer;
+				if (!mcpServer) trackAsyncWork(turn.asyncWork, name, args, mapped.output);
 				// Native diff from the stored tool_call frame; the update's own
 				// diff (future builds) wins when present.
-				this.#emit(turn, { type: "tool_done", name, args, output: mapped.output, diff: mapped.diff ?? entry?.diff, mcpServer: mapped.mcpServer ?? entry?.mcpServer, toolCallId: mapped.toolCallId });
+				this.#emit(turn, { type: "tool_done", name, args, output: mapped.output, diff: mapped.diff ?? entry?.diff, mcpServer, toolCallId: mapped.toolCallId });
 				return;
 			}
 			case "tool_error": {
+				turn.lastUpdateKind = "tool_error";
 				const entry = turn.toolCalls.get(mapped.toolCallId);
 				turn.toolCalls.delete(mapped.toolCallId);
 				const name = entry?.name ?? "tool";
@@ -808,8 +877,11 @@ export class AcpDriver implements TurnDriver {
 			parks: 0,
 			overallDeadline: null,
 			overallRemainingMs: null,
+			idleShortened: false,
 			lastActivityMs: Date.now(),
 			toolCalls: new Map(),
+			asyncWork: new Set(),
+			lastUpdateKind: null,
 			sawToolError: false,
 			lastToolError: null,
 		};
@@ -888,36 +960,59 @@ export class AcpDriver implements TurnDriver {
 
 	#armIdle(turn: ActiveTurn, delayMs?: number): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
+		turn.idleTimer = undefined;
+		turn.idleShortened = false;
 		if (turn.parks > 0) return; // parked: idle timer resumes on unpark
 		const idleMs = this.#idleBudgetMs(turn);
 		// 0 disables the stall guard (config inactivityTimeoutMin: 0).
 		if (idleMs <= 0) return;
+		if (delayMs === undefined) turn.lastActivityMs = this.#nowMs();
+		const armedMs = delayMs ?? idleMs;
+		turn.idleShortened = armedMs < idleMs;
 		turn.idleTimer = setTimeout(() => {
 			if (turn.closed) return;
-			const silentMs = Math.max(idleMs, this.#nowMs() - turn.lastActivityMs);
+			const silentMs = this.#nowMs() - turn.lastActivityMs;
+			if (silentMs < idleMs) {
+				turn.idleTimer = undefined;
+				this.#armIdle(turn, idleMs - silentMs);
+				return;
+			}
 			const capMs = Math.max(idleMs, this.#opts.pendingToolStallCapMs ?? PENDING_TOOL_STALL_CAP_MS);
-			if (turn.toolCalls.size > 0 && silentMs < capMs) {
-				// A native tool is running, not stalled: re-arm and keep waiting,
-				// bounded by the pending-tool cap.
+			const postThought = turn.lastUpdateKind === "thought";
+			const deferFields = {
+				...(turn.asyncWork.size > 0 ? { asyncWork: [...turn.asyncWork] } : {}),
+				...(postThought ? { postThought: true } : {}),
+			};
+			if ((turn.toolCalls.size > 0 || turn.asyncWork.size > 0 || postThought) && silentMs < capMs) {
+				// A native tool, async background worker, or buffered tool-call
+				// generation after thinking is running, not stalled: re-arm and
+				// keep waiting, bounded by the cap.
 				this.#log("stall-deferred", {
 					sessionId: turn.sessionId,
 					pendingTools: [...turn.toolCalls.values()].map((t) => t.name),
+					...deferFields,
 					silentMs,
 				});
 				turn.idleTimer = undefined;
 				this.#armIdle(turn, Math.min(idleMs, capMs - silentMs));
 				return;
 			}
-			this.#log("stall", { sessionId: turn.sessionId, pendingTools: turn.toolCalls.size, silentMs });
+			this.#log("stall", {
+				sessionId: turn.sessionId,
+				pendingTools: turn.toolCalls.size,
+				...deferFields,
+				silentMs,
+			});
 			this.#conn?.abortAll("idle stall");
 			this.#conn?.kill();
 			this.#failTurn(turn, `ACP stalled for ${Math.max(1, Math.round(silentMs / 60_000))}m with no output`);
-		}, delayMs ?? idleMs);
+		}, armedMs);
 	}
 
 	#clearIdle(turn: ActiveTurn): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
 		turn.idleTimer = undefined;
+		turn.idleShortened = false;
 	}
 
 	// --- settling ----------------------------------------------------------------

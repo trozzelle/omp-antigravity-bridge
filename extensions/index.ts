@@ -142,6 +142,29 @@ function resolveAgyBinary(): string {
 	return process.env.AGY_BIN || "agy";
 }
 
+/** Map a warn-tier bridge event onto its user-facing toast text, or undefined
+ *  for silent exceptions (aborts, connection exits). */
+export function formatWarningToast(event: string, data?: unknown): string | undefined {
+	if (event.startsWith("abort:") || event === "connection-exited") return undefined;
+	const d = (data ?? {}) as Record<string, unknown>;
+	if (event === "round-trip-fail") {
+		return `Bridge tool call failed: ${String(d.name ?? "tool")} (${String(d.reason ?? "unknown")})`;
+	}
+	if (event === "stall" || event.startsWith("stall:")) {
+		return "Antigravity stalled with no output; the turn was stopped";
+	}
+	if (event === "timeout" || event.startsWith("timeout:")) {
+		return "Antigravity turn timed out";
+	}
+	if (event.startsWith("exit:") && event !== "exit:0") {
+		return "Antigravity process exited unexpectedly";
+	}
+	if (event === "turn-error") {
+		return `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
+	}
+	return `Antigravity warning: ${event}`;
+}
+
 export default async function (pi: ExtensionAPI): Promise<void> {
 	// Per-factory UI reference so child session_shutdown never clears the
 	// parent's UI context.
@@ -201,25 +224,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	fileLog.log = (event, data, level) => {
 		// Turn-killing stalls/timeouts are failures, not routine: persist them
 		// even in the default error-only log (the toast below still fires).
-		const turnKill = event === "stall" || event === "timeout" || event.startsWith("stall:") || event.startsWith("timeout:");
-		rawFileLog(event, data, level === "warn" && turnKill ? "error" : level);
+		const isStall = event === "stall" || event.startsWith("stall:");
+		const isTimeout = event === "timeout" || event.startsWith("timeout:");
+		rawFileLog(event, data, level === "warn" && (isStall || isTimeout) ? "error" : level);
 		if (level !== "warn") return;
-		if (event.startsWith("abort:") || event === "connection-exited") return;
-		const d = (data ?? {}) as Record<string, unknown>;
-		let text: string;
-		if (event === "round-trip-fail") {
-			text = `Bridge tool call failed: ${String(d.name ?? "tool")} (${String(d.reason ?? "unknown")})`;
-		} else if (event.startsWith("stall:")) {
-			text = "Antigravity stalled with no output; the turn was stopped";
-		} else if (event.startsWith("timeout:")) {
-			text = "Antigravity turn timed out";
-		} else if (event.startsWith("exit:") && event !== "exit:0") {
-			text = "Antigravity process exited unexpectedly";
-		} else if (event === "turn-error") {
-			text = `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
-		} else {
-			text = `Antigravity warning: ${event}`;
-		}
+		const text = formatWarningToast(event, data);
+		if (!text) return;
 		if (activeUi) activeUi.notify(text, "warning");
 		else console.error(`[antigravity-bridge] ${text}`);
 	};
@@ -1349,6 +1359,7 @@ interface PendingConfig {
 	defaultModel?: string;
 	defaultThinking?: ThinkingTier;
 	turnTimeoutMin?: number;
+	inactivityTimeoutMin?: number;
 	askTool?: boolean;
 	webTools?: boolean;
 	bridgeTools?: BridgeTools;
@@ -1396,7 +1407,7 @@ function statusText(ctx: AgyCommandCtx): string {
 		`  sessions:      ${ctx.store.size} bound`,
 		`  config:        ${configPath()}`,
 		"",
-		"Subcommands: /agy auth, /agy auth-manual, /agy engine stream-json|acp, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy ask on|off, /agy model <alias>, /agy thinking low|medium|high|xhigh, /agy agent <name|off>, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none, /agy tools [hide|show <name>|reset], /agy web on|off, /agy digest on|off, /agy system-prompt on|off, /agy steps inline|cards, /agy timeout <1-1440|off>, /agy patch-cleanup, /agy clear, /agy doctor",
+		"Subcommands: /agy auth, /agy auth-manual, /agy engine stream-json|acp, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy ask on|off, /agy model <alias>, /agy thinking low|medium|high|xhigh, /agy agent <name|off>, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none, /agy tools [hide|show <name>|reset], /agy web on|off, /agy digest on|off, /agy system-prompt on|off, /agy steps inline|cards, /agy timeout <1-1440|off>, /agy inactivity <1-1440|off>, /agy patch-cleanup, /agy clear, /agy doctor",
 	].join("\n");
 }
 
@@ -1418,7 +1429,7 @@ function currentConversationId(ctx: AgyCommandCtx, cmdCtx: ExtensionCommandConte
 function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 	pi.registerCommand("agy", {
 		description:
-			"Antigravity provider: doctor (health + settings), settings picker, clear sessions. Usage: /agy [doctor|auth|auth-manual|engine stream-json|acp|mode plan|accept-edits|readonly on|off|permissions on|off|ask on|off|model <alias>|thinking low|medium|high|xhigh|agent <name|off>|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|web on|off|digest on|off|system-prompt on|off|steps inline|cards|timeout <1-1440|off>|patch-cleanup|clear]",
+			"Antigravity provider: doctor (health + settings), settings picker, clear sessions. Usage: /agy [doctor|auth|auth-manual|engine stream-json|acp|mode plan|accept-edits|readonly on|off|permissions on|off|ask on|off|model <alias>|thinking low|medium|high|xhigh|agent <name|off>|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|web on|off|digest on|off|system-prompt on|off|steps inline|cards|timeout <1-1440|off>|inactivity <1-1440|off>|patch-cleanup|clear]",
 		handler: async (args, cmdCtx: ExtensionCommandContext) => {
 			const ui = cmdCtx.ui;
 			if (ui) ctx.setActiveUi(ui);
@@ -1476,8 +1487,32 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				saveConfig({ turnTimeoutMin: parsed });
 				ui?.notify(
 					parsed === 0
-						? `Turn time cap disabled. The inactivity stall guard (${live.inactivityTimeoutMin}m silence) still applies.`
+						? `Turn time cap disabled. The inactivity stall guard (${live.inactivityTimeoutMin === 0 ? "off" : `${live.inactivityTimeoutMin}m silence`}) still applies.`
 						: `Turn time cap set to ${parsed}m. Takes effect next turn.`,
+					"info",
+				);
+				return;
+			}
+			if (sub === "inactivity") {
+				const live = loadConfig();
+				const cur = live.inactivityTimeoutMin;
+				if (!val) {
+					ui?.notify(
+						`Inactivity stall cap: ${cur === 0 ? "off (no stall guard)" : `${cur}m`}. Usage: /agy inactivity <1-${MAX_TURN_CAP_MIN}|off>. Default: 5m.`,
+						"info",
+					);
+					return;
+				}
+				const parsed = val === "off" ? 0 : parseCapMinutes(val, Number.NaN);
+				if (Number.isNaN(parsed)) {
+					ui?.notify(`Invalid inactivity cap "${val}". Use 1-${MAX_TURN_CAP_MIN} minutes, or off/0 to disable.`, "error");
+					return;
+				}
+				saveConfig({ inactivityTimeoutMin: parsed });
+				ui?.notify(
+					parsed === 0
+						? "Inactivity stall cap disabled. Takes effect next turn."
+						: `Inactivity stall cap set to ${parsed}m. Takes effect next turn.`,
 					"info",
 				);
 				return;
@@ -2075,6 +2110,14 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			values: ["0", "1", "5", "10", "15", "30", "60", "120", "360", "720", "1440"],
 		},
 		{
+			id: "inactivity-cap",
+			label: "Inactivity stall cap",
+			description:
+				"Minutes of silence before the bridge kills a turn as stalled. Default: 5. 0 disables; 1-1440 enables. Free type via /agy inactivity <minutes|off> or config.json. Takes effect next turn.",
+			currentValue: String(config.inactivityTimeoutMin),
+			values: ["0", "5", "10", "15", "30", "60"],
+		},
+		{
 			id: "digest",
 			label: "Context digest",
 			description:
@@ -2109,9 +2152,9 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 		},
 	];
 
-	const subtitle = `Config file: ${configPath()} — changes save when the dialog closes`;
 	// OMP 19.2 cannot load the pi dialog kit; its native selector edits the same rows.
 	const dialogs = isOmpHost() ? undefined : await importLegacyDialogs();
+	const subtitle = `Config file: ${configPath()} — ${dialogs === undefined ? "closing asks before saving" : "changes save when the dialog closes"}`;
 	const resolved = dialogs === undefined
 		? await ompSettingsMenu(ui, { title: "Antigravity provider", subtitle, rows, onChange: (id, newValue) => applySettingsChange(pending, id, newValue) })
 		: await ui.custom<string | undefined>(
@@ -2177,6 +2220,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			pending.digest !== undefined ? `digest=${next.digest ? "on" : "off"}` : null,
 			pending.systemPrompt !== undefined ? `system-prompt=${next.systemPrompt ? "on" : "off"}` : null,
 			pending.turnTimeoutMin !== undefined ? `turn cap=${next.turnTimeoutMin === 0 ? "off" : `${next.turnTimeoutMin}m`}` : null,
+			pending.inactivityTimeoutMin !== undefined ? `inactivity cap=${next.inactivityTimeoutMin === 0 ? "off" : `${next.inactivityTimeoutMin}m`}` : null,
 			pending.acp?.sessionTimeoutMs !== undefined ? `ACP session timeout=${next.acp.sessionTimeoutMs}ms` : null,
 			pending.acp?.sessionRetryOnTimeout !== undefined
 				? `ACP session/new retry=${next.acp.sessionRetryOnTimeout ? "on" : "off"}`
