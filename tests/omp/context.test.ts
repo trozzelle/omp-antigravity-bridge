@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import {
+	ACP_TOOL_NOTE,
 	SYSTEM_PROMPT_END,
 	SYSTEM_PROMPT_PREAMBLE,
 	TOOL_PRIORITY_NOTE,
@@ -182,7 +183,7 @@ describe("OMP context in a provider turn", () => {
 			() => true,
 		);
 		expect(request?.prompt).toBe(
-			`${SYSTEM_PROMPT_PREAMBLE}\n\n${REDUCED}\n\n${TOOL_PRIORITY_NOTE}\n\n${SYSTEM_PROMPT_END}\n\n---\n\nReply with exactly: PONG`,
+			`${SYSTEM_PROMPT_PREAMBLE}\n\n${REDUCED}\n\n${TOOL_PRIORITY_NOTE}\n\n${ACP_TOOL_NOTE}\n\n${SYSTEM_PROMPT_END}\n\n---\n\nReply with exactly: PONG`,
 		);
 		expect(request?.prompt).not.toContain("skill://");
 	});
@@ -193,7 +194,7 @@ describe("OMP context in a provider turn", () => {
 			() => false,
 		);
 		expect(request?.prompt).toBe(
-			`${SYSTEM_PROMPT_PREAMBLE}\n\n${REPO_RULES}\n\n${DIR_CONTEXT}\n\n${TOOL_PRIORITY_NOTE}\n\n${SYSTEM_PROMPT_END}\n\n---\n\nReply with exactly: PONG`,
+			`${SYSTEM_PROMPT_PREAMBLE}\n\n${REPO_RULES}\n\n${DIR_CONTEXT}\n\n${TOOL_PRIORITY_NOTE}\n\n${ACP_TOOL_NOTE}\n\n${SYSTEM_PROMPT_END}\n\n---\n\nReply with exactly: PONG`,
 		);
 	});
 
@@ -218,7 +219,7 @@ describe("OMP context in a provider turn", () => {
 		it("still sends the tool-priority note inline on ACP", async () => {
 			const { request } = await runAcpTurn(bare, () => false);
 			expect(request?.prompt).toBe(
-				`${SYSTEM_PROMPT_PREAMBLE}\n\n${TOOL_PRIORITY_NOTE}\n\n${SYSTEM_PROMPT_END}\n\n---\n\nReply with exactly: PONG`,
+				`${SYSTEM_PROMPT_PREAMBLE}\n\n${TOOL_PRIORITY_NOTE}\n\n${ACP_TOOL_NOTE}\n\n${SYSTEM_PROMPT_END}\n\n---\n\nReply with exactly: PONG`,
 			);
 		});
 

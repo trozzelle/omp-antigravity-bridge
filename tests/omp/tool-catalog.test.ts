@@ -94,28 +94,40 @@ describe("OMP bridge catalog selection", () => {
 	const active = names(ompTools);
 
 	it("mcp mode bridges OMP-native MCP tools and legacy pi-mcp-adapter tools", () => {
-		expect(names(bridgedPiTools(ompTools, active, "mcp", new Set()))).toEqual([
+		expect(names(bridgedPiTools(ompTools, active, "mcp", new Set(), "stream-json"))).toEqual([
+			"mcp__github_search_issues",
+			"files_read",
+		]);
+		expect(names(bridgedPiTools(ompTools, active, "mcp", new Set(), "acp"))).toEqual([
 			"mcp__github_search_issues",
 			"files_read",
 		]);
 	});
 
 	it("all mode never bridges OMP session-control tools but keeps user custom tools", () => {
-		expect(names(bridgedPiTools(ompTools, active, "all", new Set()))).toEqual([
+		expect(names(bridgedPiTools(ompTools, active, "all", new Set(), "stream-json"))).toEqual([
 			"echo_probe",
 			"mcp__github_search_issues",
 			"files_read",
 			"deploy_preview",
 		]);
+		// ACP declares active default builtins (e.g. read) directly too.
+		expect(names(bridgedPiTools(ompTools, active, "all", new Set(), "acp"))).toEqual([
+			"echo_probe",
+			"mcp__github_search_issues",
+			"files_read",
+			"deploy_preview",
+			"read",
+		]);
 	});
 
 	it("still bridges a file-backed extension tool that happens to be named resolve", () => {
 		const own: BridgeToolInfo[] = [{ name: "resolve", sourceInfo: { source: "extension", path: "/w/my-ext.ts" } }];
-		expect(names(bridgedPiTools(own, ["resolve"], "all", new Set()))).toEqual(["resolve"]);
+		expect(names(bridgedPiTools(own, ["resolve"], "all", new Set(), "acp"))).toEqual(["resolve"]);
 	});
 
 	it("refuses a bridge_call_tool dispatch of a harness tool", () => {
-		const authorized = bridgedPiTools(ompTools, active, "all", new Set());
+		const authorized = bridgedPiTools(ompTools, active, "all", new Set(), "acp");
 		const res = parseBridgeCallRequest({ name: "resolve", arguments_json: '{"reason":"ship it"}' }, authorized);
 		expect(res.ok).toBe(false);
 	});
@@ -130,7 +142,7 @@ describe("pi catalog selection is unchanged", () => {
 			{ name: "odd", sourceInfo: { source: "mcp" }, mcpServerName: "x" },
 			{ name: "resolve", sourceInfo: { source: "extension", path: "<extension:resolve>" } },
 		];
-		expect(names(bridgedPiTools(piTools, names(piTools), "mcp", new Set()))).toEqual(["mcp:files"]);
-		expect(names(bridgedPiTools(piTools, names(piTools), "all", new Set()))).toEqual(["mcp:files", "odd", "resolve"]);
+		expect(names(bridgedPiTools(piTools, names(piTools), "mcp", new Set(), "stream-json"))).toEqual(["mcp:files"]);
+		expect(names(bridgedPiTools(piTools, names(piTools), "all", new Set(), "stream-json"))).toEqual(["mcp:files", "odd", "resolve"]);
 	});
 });

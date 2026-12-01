@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import bridgeExtension from "../../extensions/index.js";
+import { saveConfig } from "../../src/config.js";
 import { __setHostForTests } from "../../src/omp/host.js";
 import { __resetRealmForTests, type BridgeStreamSimple } from "../../src/runtime.js";
 import { model, OMP_SYSTEM_PROMPT, OMP_TOOLS, ompContext, ompUser } from "./fixtures/omp-context.js";
@@ -141,6 +142,9 @@ describe("activate_skill in the reduced system prompt (OMP)", () => {
 	}, 30_000);
 
 	it("leaves activate_skill out when the bridge failed to start", async () => {
+		// With the approval gate enabled (OMP auto fails closed without a
+		// readable settings registry), a failed listener refuses turns up front.
+		saveConfig({ approvals: { gateMode: "off", mode: "ask" } });
 		listener.fails = true;
 		const session = await startSession();
 		const prompt = await firstPrompt();

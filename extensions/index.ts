@@ -44,17 +44,20 @@ import {
 	createStreamSimple,
 	defaultEscalateAfterMs,
 	formatEscalatedAck,
-	formatPollAnswer,
+	answerPoll,
 	rotateSessionOnCompaction,
 	sessionKey,
 	type NativeDisplayEvent,
 	type NativeEventSink,
 } from "../src/provider.js";
 import { handoffToast } from "../src/handoff-toast.js";
+import { collectNativeFileOps } from "../src/native-fileops.js";
+import { preemptParkedTurnForCompaction } from "../src/compaction-preempt.js";
 import { PollRunFolder, foldPollEvent } from "../src/poll-fold.js";
 import {
 	createShadowTool,
 	stripMarkerFields,
+	bashSettingsOptions,
 	type AnyToolDefinition,
 	type GatePolicy,
 } from "../src/approval-gate.js";
@@ -68,7 +71,7 @@ import { createAgySetupOffer } from "../src/agy-setup.js";
 import { ensureQueuedMessagesDefaults } from "../src/queued-messages.js";
 import type { TurnDriver, TurnOutcome } from "../src/driver-types.js";
 import { configPath, configWarningsMessage, loadConfig, logsDir, MAX_TURN_CAP_MIN, migrateStaleDigestDefault, parseCapMinutes, removeLegacyAcpBin, saveConfig, type AcpConfig, type AgyMode, type BridgeTools, type Engine, type ThinkingTier } from "../src/config.js";
-import { agyMissingMessage, ENGINE_SETTINGS_ROW_ID, engineSettingsRow, isAgyInstalled, savedEngineMessage, showEnginePicker, shouldOfferEnginePicker } from "../src/engine-picker.js";
+import { agyMissingMessage, ENGINE_SETTINGS_ROW_ID, engineSettingsRow, isAgyInstalled, savedEngineMessage, shouldOfferEnginePicker, shouldWarnStreamJson, showEnginePicker, showStreamJsonWarning, streamJsonKeptMessage, streamJsonSavePatch } from "../src/engine-picker.js";
 import { agyVersionVerdict, agyUpdateMessage, checkAgyCliVersion, describeAgyVersionCheck, MIN_AGY_ACP_VERSION, MIN_AGY_VERSION, MIN_GEMINI_DIR_VERSION, probeGeminiDirFlag, resolveStreamHomeMode } from "../src/agy-version.js";
 import { isValidAgyAgentName, listAgyAgents } from "../src/agents.js";
 import { formatSubagentRoster, SubagentRoster } from "../src/subagent-roster.js";
@@ -252,10 +255,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let bridgeSkillCount = 0;
 	// Session-only visibility overrides; never change either application's MCP config.
 	const hiddenBridgeTools = new Set<string>();
-	const getBridgeTools = () => bridgedPiTools(pi.getAllTools(), pi.getActiveTools(), loadConfig().bridgeTools, hiddenBridgeTools);
+	const getBridgeTools = () => bridgedPiTools(pi.getAllTools(), pi.getActiveTools(), loadConfig().bridgeTools, hiddenBridgeTools, engine);
 	// Staged gate hooks do not stop agy's own request_permission path, so when
 	// true the ACP driver stops letting skipPermissions auto-allow it.
 	let gateActive = false;
+	// Set while a required approval gate is not staged; provider turns are
+	// refused until the shadows are registered (fail closed).
+	let gateUnavailable: string | undefined;
 	let managedAcpCleanupRan = false;
 	let legacyConfigCleanupRan = false;
 	let digestMigrationRan = false;
@@ -333,8 +339,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				fileLog.log("stream-home-stage-failed", { error: String(err) }, "warn");
 				// The per-pid --add-dir config is not the stream-json delivery
 				// path; restore the global registration so the bridge stays
-				// reachable when the staged home is unusable.
-				if (mcpHandle) {
+				// reachable when the staged home is unusable. "none" still skips:
+				// no pi tools exposed means nothing to reach.
+				if (mcpHandle && loadConfig().bridgeTools !== "none") {
 					registerBridgeServer({ pid: process.pid, port: mcpHandle.port, token: mcpHandle.realmToken, tokenHeader: TOKEN_HEADER });
 				}
 				return undefined;
@@ -490,11 +497,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// Bound both paths: cards persist in the session, and inline traces sit
 		// in thinking that OMP replays as text to the next model after a switch.
 		// The ACP result and diff may be megabytes; diff-render caps lines, not width.
+		// path stays whole: the compaction fileOps (#32) fold it verbatim.
 		const bounded: NativeDisplayEvent = {
 			...event,
 			output: event.output?.slice(0, 4000),
 			diff: event.diff?.slice(0, 12000),
 			command: event.command?.slice(0, 500),
+			query: event.query?.slice(0, 500),
 		};
 		if (mode === "inline") return nativeStepTrace(bounded);
 		emitDisplayCard(pi, NATIVE_EVENT_CARD, bounded, nativeEventSummary(bounded));
@@ -538,21 +547,58 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// SDK's exact usage metadata before it reaches the client.
 	if (engine === "acp") {
 		let lastUsageStatus = "";
+		// Per-session usage accumulator. Replace-per-message, never sum-per-event:
+		// message_update refires with growing totals while an assistant message
+		// streams, so adding on every event would double-count.
+		const usageByMessage = new Map<number, { input: number; output: number; cacheRead: number }>();
+		let usageTurnStart = { calls: 0, input: 0, output: 0, cacheRead: 0 };
+		const usageSums = () => {
+			let input = 0;
+			let output = 0;
+			let cacheRead = 0;
+			for (const u of usageByMessage.values()) {
+				input += u.input;
+				output += u.output;
+				cacheRead += u.cacheRead;
+			}
+			return { input, output, cacheRead, calls: usageByMessage.size };
+		};
+		pi.on("agent_start", () => {
+			usageTurnStart = usageSums();
+		});
 		pi.on("message_update", (event, ctx) => {
 			if (!ctx.hasUI || event.message.role !== "assistant" || event.message.provider !== "antigravity" || loadConfig().acp.usageEstimate === "off") return;
-			const { input, output } = event.message.usage;
-			const status = ctx.ui.theme.fg("dim", `ACP ≈ ${input} in / ${output} out`);
+			const { input, output, cacheRead } = event.message.usage;
+			// AssistantMessage carries no id; the request-start timestamp is the
+			// per-inference key and is stable across streaming updates.
+			usageByMessage.set(event.message.timestamp, { input, output, cacheRead });
+			const sums = usageSums();
+			const cacheBase = sums.input + sums.cacheRead;
+			const cachePct = cacheBase > 0 ? Math.round((sums.cacheRead / cacheBase) * 100) : 0;
+			const status = ctx.ui.theme.fg("dim", `ACP ≈ ${input} in / ${output} out · cache ${cachePct}% · ${sums.calls} calls`);
 			if (status !== lastUsageStatus) {
 				lastUsageStatus = status;
 				ctx.ui.setStatus("agy-usage", status);
 			}
 		});
 		const clearUsageStatus = (_event: unknown, ctx: { hasUI: boolean; ui: ExtensionUIContext }) => {
+			const sums = usageSums();
+			const turn = {
+				calls: sums.calls - usageTurnStart.calls,
+				input: sums.input - usageTurnStart.input,
+				output: sums.output - usageTurnStart.output,
+				cacheRead: sums.cacheRead - usageTurnStart.cacheRead,
+			};
+			if (turn.calls > 0) {
+				const base = turn.input + turn.cacheRead;
+				fileLog.log("turn-usage", { ...turn, cachePct: base > 0 ? Math.round((turn.cacheRead / base) * 100) : 0 });
+			}
 			lastUsageStatus = "";
 			if (ctx.hasUI) ctx.ui.setStatus("agy-usage", undefined);
 		};
 		pi.on("agent_end", (event, ctx) => {
 			clearUsageStatus(event, ctx);
+			usageByMessage.clear();
 			pendingNativeTools = 0;
 			closePollRun();
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
@@ -643,6 +689,35 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		backgroundWatchers.clear();
 		pendingCompactionHandoff.clear();
 	});
+	pi.on("session_before_compact", async (event) => {
+		try {
+			// Native ACP activity lives only in display entries the summarizer
+			// never sees; fileOps is what carries it into the summary (#32).
+			// Older peer builds may omit branchEntries despite the type (#32).
+			collectNativeFileOps(event.branchEntries ?? [], event.preparation.fileOps);
+		} catch (err) {
+			fileLog.log("native-fileops-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
+		}
+		try {
+			// A parked turn can only be unparked by the continuation the
+			// summarizer itself blocks, so close it before the summary runs (#33).
+			const preempted = await preemptParkedTurnForCompaction(activeDriver(), roundTrips, {
+				log: (msg, data, level) => fileLog.log(msg, data, level ?? "info"),
+			});
+			if (preempted && activeUi) {
+				activeUi.notify(
+					"Compaction interrupted a parked agy turn; its tool results will be re-sent to the next agy conversation.",
+					"warning",
+				);
+			}
+		} catch (err) {
+			fileLog.log(
+				"compaction-preempt-error",
+				{ error: err instanceof Error ? err.message : String(err) },
+				"warn",
+			);
+		}
+	});
 	pi.on("session_compact", (_event, ctx) => {
 		try {
 			// Shape-cast as in model_select below: tolerate pi builds whose dts
@@ -697,6 +772,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		onNativeEvent,
 		onNativeBackground: (info) => armConversationWatcher(info.conversationId, info.turnStartMs),
 		roster,
+		gateUnavailable: () => gateUnavailable,
 		pendingCompactionHandoff,
 		hasActiveTool: (name) => pi.getActiveTools().includes(name),
 		engine,
@@ -778,10 +854,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// toolCalls against it (never re-executed - execute() replays the output
 	// agy already recorded). Empty description on purpose: no model should
 	// call it, it exists so pi renders proper toolCall/toolResult cards.
+	// It must stay active, since pi executes only active tools and the
+	// provider's emitted calls would otherwise fail "not found", but
+	// prepareLoadout leaves its declaration out of every model request and
+	// model-only exposure keeps it out of codemode's callable catalog.
 	pi.registerTool({
 		name: "antigravity",
 		label: "Antigravity",
 		description: "",
+		exposure: "model-only",
+		prepareLoadout: () => ({ hiddenDeclarations: ["antigravity"] }),
 		parameters: Type.Object({
 			tool: Type.String({ description: "agy tool name that produced this step." }),
 			key: Type.String({ description: "Internal replay key. Do not fabricate." }),
@@ -870,15 +952,64 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			try {
 				const picked = await showEnginePicker(ctx.ui);
 				if (picked) {
-					setupEngine = picked;
-					saveConfig({ engine: picked });
-					ctx.ui.notify(savedEngineMessage(picked), "info");
+					// Consent gate: a first-run stream-json pick gets the same
+					// warning as every other path before it persists anything.
+					let chosen: Engine | undefined = picked;
+					if (picked === "stream-json") {
+						const verdict = await showStreamJsonWarning(ctx.ui);
+						if (verdict === undefined) {
+							// Decide later: nothing persisted, this session runs the
+								// acp default, the picker re-asks next start.
+							ctx.ui.notify("Stream-json not confirmed; this session runs the acp default. Decide later with /agy engine.", "info");
+							chosen = undefined;
+						} else {
+							chosen = verdict === "acp" ? "acp" : "stream-json";
+							if (chosen === "stream-json") ctx.ui.notify(streamJsonKeptMessage(), "warning");
+						}
+					}
+					if (chosen) {
+						setupEngine = chosen;
+						saveConfig(streamJsonSavePatch(chosen, chosen === "stream-json"));
+						ctx.ui.notify(savedEngineMessage(chosen), "info");
+					}
 				}
 			} catch (err) {
 				fileLog.log("engine-picker", { error: String(err) }, "warn");
 				console.error(`[antigravity-bridge] engine picker failed: ${String(err)}`);
 			}
 		}
+		// stream-json consent migration (google-antigravity/antigravity-cli#1890):
+		// existing installs resolved to stream-json (the legacy silent fallback or
+		// an old explicit choice) see the warning once; esc re-asks next start,
+		// exactly like the first-run picker. AGY_ENGINE=stream-json skips the
+		// modal: typing the env var is the explicit act. The switch persists for
+		// the next start (drivers wire at load), like /agy engine.
+		try {
+				const cfg = loadConfig();
+				if (
+					mainSession &&
+					((event.reason ?? "startup") === "startup" || event.reason === "resume") &&
+					ctx.mode === "tui" &&
+					process.env.AGY_ENGINE === undefined &&
+					shouldWarnStreamJson(cfg.engine, cfg.streamJsonAcknowledged)
+				) {
+					const verdict = await showStreamJsonWarning(ctx.ui);
+					if (verdict === "keep") {
+						saveConfig(streamJsonSavePatch("stream-json", true));
+						ctx.ui.notify(streamJsonKeptMessage(), "warning");
+					} else if (verdict === "acp" && loadConfig().mode !== "plan") {
+						saveConfig(streamJsonSavePatch("acp", true));
+						ctx.ui.notify(savedEngineMessage("acp"), "info");
+					} else if (verdict === "acp") {
+						// Plan mode blocks ACP: refuse without persisting so the
+						// modal re-asks once the mode allows the switch.
+						ctx.ui.notify("mode is plan; provider plan turns are disabled on ACP. /agy mode accept-edits first.", "warning");
+					}
+				}
+			} catch (err) {
+				fileLog.log("streamjson-warning", { error: String(err) }, "warn");
+				console.error(`[antigravity-bridge] stream-json warning failed: ${String(err)}`);
+			}
 		// The retired acp.bin key heals itself in the config file; the env var
 		// lives outside our reach, so it is the only case that still warns.
 		// Independent once-flags: a failed cleanup must never suppress the
@@ -1009,11 +1140,19 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			sweepStagedAgyHomes();
 		}
 		// Start the bridge unless the user turned it off. No patch gate, no
-		// consent flow: calls route through pi's normal toolUse loop.
+		// consent flow: calls route through pi's normal toolUse loop. The
+		// approval gate rides the same listener, so an active gate keeps it
+		// running even with bridgeTools "none" (no pi tools are listed):
+		// hiding pi tools from agy must never un-gate agy's native tools.
 		const bridgeMode: BridgeTools = loadConfig().bridgeTools;
-		if (bridgeMode === "none") return; // user opted out
+		// One resolution per session_start: the staging block below must gate
+		// on the SAME verdict, or a mid-start flip leaves the gate unstaged
+		// while gateUnavailable says pending (every turn refused until restart).
+		const gateMode = effectiveGateMode(pi, loadConfig().approvals.gateMode);
 		if (mcpHandle) return; // already running (reload re-fires session_start)
 		if (isOmpWorkerRealm()) return;
+		gateUnavailable = gateMode === "off" ? undefined : "approval gate not staged yet";
+		if (bridgeMode === "none" && gateMode === "off") return; // user opted out
 		// The host's own skill list when it has one (pi.getCommands, which
 		// already applies pi's project-trust gate); otherwise scan, loading
 		// project skill locations only after the project is trusted.
@@ -1052,7 +1191,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			tools.push({
 				name: POLL_TOOL_NAME,
 				description:
-					"Fetch the result of a long-running bridge tool call that answered STILL RUNNING with a callId. Poll again if it still reports running; the result or an error arrives here.",
+					"Fetch the result of a long-running bridge tool call that answered STILL RUNNING with a callId. The poll blocks up to 110 seconds for the result; call it again immediately if it still reports running.",
 				inputSchema: {
 					type: "object",
 					properties: { callId: { type: "string", description: "callId from the STILL RUNNING answer" } },
@@ -1074,15 +1213,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			if (name === POLL_TOOL_NAME) {
 				const wanted = typeof args.callId === "string" ? args.callId : "";
 				mcpLog("poll-tool", { callId: wanted });
-				const view = roundTrips.poll(wanted);
-				// A terminal answer means the model RECEIVED the result; mark it
-				// so the redelivery path never double-delivers. poll() itself
-				// stays pure (internal peeks must not mark). Accepted gap: the
-				// mark fires when the poll ANSWERS, not when the HTTP response
-				// lands; a drop inside that one-write window would mark a result
-				// the model never saw.
-				if (view && view.state !== "running") roundTrips.markDelivered(wanted);
-				return Promise.resolve(formatPollAnswer(wanted, view));
+				return answerPoll(roundTrips, wanted, signal, mcpLog);
 			}
 			if (name === TOOL_INFO_TOOL_NAME) {
 				const { proxied } = partitionBridgeTools(getBridgeTools());
@@ -1148,7 +1279,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// stream-json skips the global file entirely when the isolated home
 			// is active (issue #14): this session's bridge rides the staged
 			// config instead, so no other agy on the machine can see or call it.
-			if (engine === "stream-json" && !streamHome.isolated) {
+			// bridgeTools "none" skips it too: with no pi tools exposed, a global
+			// entry would only announce the listener to agy processes the user
+			// opted out of; the gate needs no registration (its hook rides the
+			// session's own add-dir).
+			if (engine === "stream-json" && !streamHome.isolated && bridgeMode !== "none") {
 				if (r.first) {
 					registerBridgeServer({
 						pid: process.pid,
@@ -1181,7 +1316,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			{
 				const cfg = loadConfig();
 				if (isOmpHost()) fileLog.log("omp-approval-settings", readOmpApprovalSettings(pi) ?? { unavailable: true }, "info");
-				const mode = effectiveGateMode(pi, cfg.approvals.gateMode);
+				const mode = gateMode;
 				gateActive = mode !== "off";
 				if (mode !== "off" && engine === "acp") {
 					// Staged-home hook delivery is probe-verified on agy 1.5.12
@@ -1217,6 +1352,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					wireOmpApprovalGate(pi, { first: r.first, handle: r.handle, mode, parkBudgetMs: APPROVAL_PARK_MS, log: fileLog.log.bind(fileLog) });
 					// Wired only after the approval tool is registered, as below.
 					roundTrips.approvalPark = r.handle.approvals;
+					gateUnavailable = undefined;
 				} else {
 					// Script: per-realm file; 0600 because the realm token is
 					// embedded (peer review 2026-09-07). Re-stage idempotently so
@@ -1247,11 +1383,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					// pi.getAllTools() is unusable here: it returns ToolInfo, which
 					// strips execute. Marker calls never execute; non-marker calls
 					// delegate to the twins, so behavior matches the standard
-					// builtins (session-level bash-operations overrides are not
-					// inherited; documented in README).
+					// builtins. The shadow replaces bash for EVERY model, so the
+					// twin gets the same shellCommandPrefix/shellPath settings pi
+					// gives its own bash (session-level bash-operations overrides
+					// are still not inherited; documented in README).
 					const gateCwd = process.cwd();
 					const bases: Record<string, AnyToolDefinition> = {
-						bash: createBashToolDefinition(gateCwd) as unknown as AnyToolDefinition,
+						bash: createBashToolDefinition(gateCwd, bashSettingsOptions(pi)) as unknown as AnyToolDefinition,
 						write: createWriteToolDefinition(gateCwd) as unknown as AnyToolDefinition,
 						edit: createEditToolDefinition(gateCwd) as unknown as AnyToolDefinition,
 					};
@@ -1291,9 +1429,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					// approval toolUse must never dispatch to the REAL builtin and
 					// execute locally.
 					roundTrips.approvalPark = handle.approvals;
+					gateUnavailable = undefined;
 				}
 			}
 		} else {
+			if (gateUnavailable) gateUnavailable = `MCP listener failed: ${r.reason}`;
 			console.error(`[antigravity-bridge] MCP tool bridge disabled: ${r.reason}`);
 		}
 	});
@@ -1523,7 +1663,30 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 						ui?.notify("mode is plan; provider plan turns are disabled on ACP. /agy mode accept-edits first.", "warning");
 						return;
 					}
-					const next = saveConfig({ engine: val });
+					// Consent gate (google-antigravity/antigravity-cli#1890): the
+					// TUI warning modal runs once, before stream-json ever takes
+					// effect. Headless has no modal surface: apply with the
+					// one-line notice instead.
+					let engineChoice: "acp" | "stream-json" = val;
+					let warned = false;
+					if (engineChoice === "stream-json" && shouldWarnStreamJson("stream-json", loadConfig().streamJsonAcknowledged)) {
+						if (!ui || mode !== "tui") {
+							ui?.notify(streamJsonKeptMessage(), "warning");
+						} else {
+							const verdict = await showStreamJsonWarning(ui);
+							if (verdict === undefined) {
+								ui.notify(`engine unchanged: ${loadConfig().engine}.`, "info");
+								return;
+							}
+							if (verdict === "acp" && loadConfig().mode === "plan") {
+								ui.notify("mode is plan; provider plan turns are disabled on ACP. /agy mode accept-edits first.", "warning");
+								return;
+							}
+							engineChoice = verdict === "acp" ? "acp" : "stream-json";
+							warned = true;
+						}
+					}
+					const next = saveConfig(streamJsonSavePatch(engineChoice, warned));
 					if (next.engine !== "acp") {
 						ui?.notify("engine set to stream-json. Takes effect on the next pi start (or /reload).", "info");
 						return;
@@ -1904,7 +2067,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 						);
 					}
 				} else {
-					ui?.notify(`bridge: ${loadConfig().bridgeTools}\nusage: /agy bridge all|mcp|codemode|none\n  all: active non-builtin pi tools. mcp: active pi-mcp-adapter tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active; without it this behaves like all). none: bridge off.`, "info");
+					ui?.notify(`bridge: ${loadConfig().bridgeTools}\nusage: /agy bridge all|mcp|codemode|none\n  all: active pi tools except the core builtins (ACP declares the seven defaults directly; pi 1.x builtin MCP and tool_search tools bridge on both engines). mcp: active pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active; without it this behaves like all, minus ACP's direct builtins). none: no pi tools (an active approval gate still runs the listener gate-only).`, "info");
 				}
 				return;
 			}
@@ -2097,7 +2260,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "bridge",
 			label: "Bridge tools",
 			description:
-				"Which pi tools the MCP bridge exposes to agy. all: every non-builtin tool (default). mcp: pi-mcp-adapter tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active, e.g. --tools codemode). none: bridge off.",
+				"Which pi tools the MCP bridge exposes to agy. all (default): every pi tool except the core builtins; pi 1.x builtin MCP and tool_search tools ride the proxied pair on both engines, and on ACP the builtins (read, ls, grep, find, edit, write, bash) are declared directly so long commands ride the poll machinery. mcp: pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active, e.g. --tools codemode). none: no pi tools (an active approval gate still runs the listener gate-only).",
 			currentValue: config.bridgeTools,
 			values: ["all", "mcp", "codemode", "none"],
 		},
@@ -2245,7 +2408,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
  *  same semantics: plan blocks acp and restart applies the switch. */
 async function runEngineModal(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promise<void> {
 	const current = loadConfig().engine;
-	const picked = await showEnginePicker(ui);
+	let picked = await showEnginePicker(ui);
 	if (picked === undefined) {
 		ui.notify(`engine unchanged: ${current}.`, "info");
 		return;
@@ -2253,6 +2416,22 @@ async function runEngineModal(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promi
 	if (picked === current) {
 		ui.notify(`engine is already ${current}. Restart applies it if set this session.`, "info");
 		return;
+	}
+	// Consent gate: picking stream-json in the picker resolves only after the
+	// warning; esc lands here as undefined above, so nothing is persisted.
+	if (picked === "stream-json" && shouldWarnStreamJson("stream-json", loadConfig().streamJsonAcknowledged)) {
+		const verdict = await showStreamJsonWarning(ui);
+		if (verdict === undefined) {
+			ui.notify(`engine unchanged: ${current}.`, "info");
+			return;
+		}
+		if (verdict === "keep") {
+			saveConfig({ engine: "stream-json", streamJsonAcknowledged: true });
+			ui.notify(streamJsonKeptMessage(), "warning");
+			ui.notify("Takes effect on the next pi start (or /reload).", "info");
+			return;
+		}
+		picked = "acp";
 	}
 	if (picked === "acp" && loadConfig().mode === "plan") {
 		ui.notify("mode is plan; provider plan turns are disabled on ACP. /agy mode accept-edits first.", "warning");

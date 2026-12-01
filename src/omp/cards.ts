@@ -87,11 +87,11 @@ const sanitizeOptional = (value: string | undefined): string | undefined => (val
 /** Native Antigravity tool step: status mark, tool name, most specific detail; expanded adds path, diff and output. */
 export function renderNativeEventCard(data: unknown, expanded: boolean, theme: CardTheme): RowsComponent {
 	const raw = isNativeDisplayEvent(data) ? data : undefined;
-	const event = raw && { ...raw, command: sanitizeOptional(raw.command), output: sanitizeOptional(raw.output), diff: sanitizeOptional(raw.diff) };
-	// Collapsed detail: most-specific signal wins (path, command, agy's own
-	// display text). The name is NOT a fallback here - it rendered "ls ls"
+	const event = raw && { ...raw, query: sanitizeOptional(raw.query), command: sanitizeOptional(raw.command), output: sanitizeOptional(raw.output), diff: sanitizeOptional(raw.diff) };
+	// Collapsed detail: most-specific signal wins (path, query, command, agy's
+	// own display text). The name is NOT a fallback here - it rendered "ls ls"
 	// duplication whenever the event carried neither path nor command.
-	const detail = event?.path ? path.basename(event.path) : firstLine(event?.command) ?? firstLine(event?.output);
+	const detail = event?.path ? path.basename(event.path) : firstLine(event?.query) ?? firstLine(event?.command) ?? firstLine(event?.output);
 	const status = event?.status === "failed" ? theme.fg("error", "✗") : theme.fg("success", "✓");
 	const lines = [`${status} ${theme.fg("toolTitle", event?.name ?? "Antigravity")}${detail ? ` ${theme.fg("muted", detail.slice(0, 160))}` : ""}`];
 	if (expanded) {
@@ -124,7 +124,7 @@ export function renderPollRunCard(data: unknown, expanded: boolean, theme: CardT
 
 /** Plain-text line stored as the message content; shown where the renderer does not run. */
 export function nativeEventSummary(event: NativeDisplayEvent): string {
-	const detail = event.path ?? firstLine(event.command)?.slice(0, 160);
+	const detail = event.path ?? firstLine(event.query)?.slice(0, 160) ?? firstLine(event.command)?.slice(0, 160);
 	return `[${NATIVE_EVENT_CARD}] ${event.status === "failed" ? "✗" : "✓"} ${event.name}${detail ? ` ${detail}` : ""}`;
 }
 
@@ -146,11 +146,12 @@ function codeSpan(text: string): string {
  *  status mark, tool name and the card's collapsed detail; a failure adds
  *  the error's first line, an edit its diff in a fenced block. */
 export function nativeStepTrace(event: NativeDisplayEvent): string {
+	const query = sanitizeOptional(event.query);
 	const command = sanitizeOptional(event.command);
 	const output = sanitizeOptional(event.output);
 	const failed = event.status === "failed";
 	// The card's collapsed detail; a failure's output is the error, shown after.
-	const detail = event.path ? path.basename(event.path) : firstLine(command) ?? (failed ? undefined : firstLine(output));
+	const detail = event.path ? path.basename(event.path) : firstLine(query) ?? firstLine(command) ?? (failed ? undefined : firstLine(output));
 	let line = `${failed ? "✗" : "✓"} ${event.name}${detail ? ` ${codeSpan(sanitizeCardText(detail).slice(0, 160))}` : ""}`;
 	const error = failed ? firstLine(output) : undefined;
 	if (error) line += `: ${error.slice(0, 200)}`;
