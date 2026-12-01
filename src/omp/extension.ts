@@ -71,3 +71,11 @@ export function ompRefusesPatchCleanup(ui: Pick<ExtensionUIContext, "notify"> | 
 	ui?.notify("patch-cleanup only applies to pi installs; nothing to clean under OMP.", "info");
 	return true;
 }
+
+/** Whether to register the display-only `antigravity` replay wrapper tool.
+ *  OMP ignores pi 1.x's `prepareLoadout` / `exposure` hiding fields, and ACP
+ *  turns never invoke the replay wrapper (Gate C), so omitting it on OMP ACP
+ *  keeps it out of every model's tool list and discovery catalog. */
+export function shouldRegisterReplayWrapper(engine: "stream-json" | "acp"): boolean {
+	return !(isOmpHost() && engine === "acp");
+}

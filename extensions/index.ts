@@ -51,7 +51,6 @@ import {
 	type NativeEventSink,
 } from "../src/provider.js";
 import { handoffToast } from "../src/handoff-toast.js";
-import { collectNativeFileOps } from "../src/native-fileops.js";
 import { preemptParkedTurnForCompaction } from "../src/compaction-preempt.js";
 import { PollRunFolder, foldPollEvent } from "../src/poll-fold.js";
 import {
@@ -126,10 +125,10 @@ import { Type } from "typebox";
 import { patchStatus, restorePatch } from "../src/patch-cleanup.js";
 import { withDialogLock } from "../src/dialog-lock.js";
 import {
-	NATIVE_EVENT_CARD, NATIVE_STEPS_ROW_ID, POLL_RUN_CARD, acpPermissionPolicy, applySettingsChange, createOmpOneshots, effectiveGateMode, emitDisplayCard, importLegacyDialogs, isOmpHost,
+	NATIVE_EVENT_CARD, NATIVE_STEPS_ROW_ID, POLL_RUN_CARD, acpPermissionPolicy, applySettingsChange, collectOmpNativeFileOps, createOmpOneshots, effectiveGateMode, emitDisplayCard, importLegacyDialogs, isOmpHost,
 	isOmpWorkerRealm, nativeEventSummary, nativeStepMode, nativeStepTrace, nativeStepsPickerRows, nativeStepsSettingsRows, ompRefusesPatchCleanup, ompSettingsMenu,
-	ompSessionKind, pollRunSummary, readOmpApprovalSettings, registerCardContextFilter, registerCardRenderers, runStepsCommand, sessionKindOf,
-	setupOmpHost, showReport, toNativeSteps, watchOmpModelChanges, wireOmpApprovalGate, type DialogRow, type NativeSteps, type SessionKind,
+	ompSessionKind, pollRunSummary, readOmpApprovalSettings, recordOmpNativeFileOp, registerCardContextFilter, registerCardRenderers, runStepsCommand, sessionKindOf,
+	setupOmpHost, shouldRegisterReplayWrapper, showReport, toNativeSteps, watchOmpModelChanges, wireOmpApprovalGate, type DialogRow, type NativeSteps, type SessionKind,
 } from "../src/omp/index.js";
 
 // Claim the AskAntigravity tool for this process. pi-ask-antigravity (if also
@@ -505,7 +504,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			command: event.command?.slice(0, 500),
 			query: event.query?.slice(0, 500),
 		};
-		if (mode === "inline") return nativeStepTrace(bounded);
+		if (mode === "inline") {
+			recordOmpNativeFileOp(pi, bounded);
+			return nativeStepTrace(bounded);
+		}
 		emitDisplayCard(pi, NATIVE_EVENT_CARD, bounded, nativeEventSummary(bounded));
 	};
 	// Native re-exec only emits for builtins actually active in the session;
@@ -694,7 +696,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// Native ACP activity lives only in display entries the summarizer
 			// never sees; fileOps is what carries it into the summary (#32).
 			// Older peer builds may omit branchEntries despite the type (#32).
-			collectNativeFileOps(event.branchEntries ?? [], event.preparation.fileOps);
+			collectOmpNativeFileOps(event.branchEntries ?? [], event.preparation.fileOps);
 		} catch (err) {
 			fileLog.log("native-fileops-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
 		}
@@ -858,7 +860,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// provider's emitted calls would otherwise fail "not found", but
 	// prepareLoadout leaves its declaration out of every model request and
 	// model-only exposure keeps it out of codemode's callable catalog.
-	pi.registerTool({
+	if (shouldRegisterReplayWrapper(engine)) pi.registerTool({
 		name: "antigravity",
 		label: "Antigravity",
 		description: "",

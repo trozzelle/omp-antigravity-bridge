@@ -32,6 +32,15 @@ export function isOmpHarnessTool(tool: OmpCatalogTool): boolean {
 	return tool.sourceInfo?.source === "extension" && tool.sourceInfo.path === `<extension:${tool.name}>`;
 }
 
+/** OMP core file builtins not in pi's default set: OMP uses `glob` for
+ *  filename search (`read` lists directories, `find` is semantic search), so
+ *  ACP's direct-builtin catalog admits it alongside pi's defaults under OMP. */
+const OMP_EXTRA_DEFAULT_TOOLS: ReadonlySet<string> = new Set(["glob"]);
+
+export function isOmpDefaultBuiltin(name: string): boolean {
+	return isOmpHost() && OMP_EXTRA_DEFAULT_TOOLS.has(name);
+}
+
 /** `bridgeTools: mcp` under OMP: OMP-native MCP tools (`source: "mcp"`, or an
  *  MCP server name on the tool) and legacy pi-mcp-adapter tools, which OMP
  *  reports as `source: "extension"` with the adapter's file path. */
