@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.17.2-omp.2 - 2026-12-01
+
+Upstream base: 1.17.2.
+
 - omp: each release commits its `CHANGELOG-OMP.md` section to main (`changelog: <tag> [skip ci]`, pushed atomically with the tags, which point at that commit) and its GitHub release notes list the release's new entries; needs the `RELEASE_TOKEN` secret, and without it the merge commit is tagged as before. `node scripts/omp/changelog.mjs cut` catches up by hand. The changelog is backfilled into sections for every release since `v1.13.1-omp.1`, with the two patch commits that shipped without an entry and the entries upstream absorbed restored under Dropped (release)
 
 ## v1.17.2-omp.1 - 2026-12-01
