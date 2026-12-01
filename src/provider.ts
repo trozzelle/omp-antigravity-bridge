@@ -1674,11 +1674,11 @@ function emitToolUse(
 	const partial = blocks.partial;
 	closeThinking(stream, blocks);
 	closeText(stream, blocks);
-	const toolCall = { type: "toolCall" as const, id, name, arguments: args };
+	const toolCall = { type: "toolCall" as const, id, name, arguments: args ?? {} };
 	partial.content.push(toolCall);
 	const contentIndex = partial.content.length - 1;
 	stream.push({ type: "toolcall_start", contentIndex, partial });
-	stream.push({ type: "toolcall_delta", contentIndex, delta: JSON.stringify(args ?? {}), partial });
+	stream.push({ type: "toolcall_delta", contentIndex, delta: JSON.stringify(toolCall.arguments), partial });
 	stream.push({ type: "toolcall_end", contentIndex, toolCall, partial });
 	partial.stopReason = "toolUse";
 	stream.push({ type: "done", reason: "toolUse", message: partial });
