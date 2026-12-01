@@ -98,9 +98,11 @@ describe("ACP idle stall with a native tool in flight", () => {
 		assert.ok(events.includes("stall"));
 	}, 15_000);
 
-	test("completed send_message, swarm add/model, schedule, backgrounded run_command/run_workflow/execute, and active manage_subagents list defer the stall", async () => {
+	test("completed send_message, subagent launchers, swarm add/model, schedule, backgrounded run_command/run_workflow/execute, and active manage_subagents list defer the stall", async () => {
 		const cases = [
 			{ name: "send_message", args: { Recipient: "sub-1", Message: "continue" } },
+			{ name: "run_subagent", args: { Role: "Worker" } },
+			{ name: "browser_subagent", args: { Task: "inspect page" } },
 			{ name: "swarm", args: { action: "add", name: "worker-1", brief: "do work" } },
 			{ name: "swarm", args: { Action: "MODEL", name: "worker-1" } },
 			{ name: "schedule", args: { DurationSeconds: 600, Prompt: "check" } },

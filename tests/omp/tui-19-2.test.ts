@@ -182,6 +182,39 @@ describe("OMP settings menu", () => {
 		expect(run.resolved).toBe("engine");
 	});
 
+	it("opens a value-less row without saving on Discard changes and pluralizes multiple changes", async () => {
+		const discard = await runMenu(["Turn time cap", "Switch engine", "Discard changes"]);
+		expect(discard.changes).toEqual([]);
+		expect(discard.resolved).toBe("engine");
+
+		const titles: string[] = [];
+		const changes: Array<[string, string]> = [];
+		const answers: Array<string | undefined> = ["Turn time cap", "Context digest", undefined, "Save changes"];
+		const ui = {
+			select: async (title: string, options: SelectOption[]) => {
+				titles.push(title);
+				const answer = answers.shift();
+				return answer === undefined ? undefined : options.find((o) => o.label.startsWith(answer))?.label;
+			},
+		};
+		await ompSettingsMenu(ui, {
+			title: "Antigravity provider",
+			subtitle: "",
+			rows: [
+				{ id: "turn-cap", label: "Turn time cap", currentValue: "0", values: ["0", "1"] },
+				{ id: "digest", label: "Context digest", currentValue: "on", values: ["on", "off"] },
+			],
+			onChange: (id, value) => changes.push([id, value]),
+		});
+		expect(titles.at(-1)).toBe(
+			"Antigravity provider: save 2 changed settings?\nTurn time cap: 0 → 1\nContext digest: on → off",
+		);
+		expect(changes).toEqual([
+			["turn-cap", "1"],
+			["digest", "off"],
+		]);
+	});
+
 	it("leaves caller-owned rows unmodified on Discard changes and terminates if the UI keeps returning undefined", async () => {
 		const rows = [{ id: "turn-cap", label: "Turn time cap", currentValue: "0", values: ["0", "1", "5"] }];
 		const discardAnswers: Array<string | undefined> = ["Turn time cap", undefined, "Discard changes"];

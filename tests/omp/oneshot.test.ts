@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -49,18 +52,24 @@ const summaryMessage = (text: string) => ({ ...ompUser(text), attribution: "agen
 
 type TurnOptions = SimpleStreamOptions & { cwd: string; getToolContext?: () => object };
 
-/** One ACP turn against a store whose live key is already bound (unless `bound` is false). */
-async function turn(context: ReturnType<typeof ompContext>, options: TurnOptions, bound = true) {
+/** One turn against a store whose live key is already bound (unless `bound` is false). */
+async function turn(
+	context: ReturnType<typeof ompContext>,
+	options: TurnOptions,
+	bound = true,
+	engine: "acp" | "stream-json" = "acp",
+) {
 	const store = new SessionStore(tmpStorePath());
-	if (bound) store.set(LIVE_KEY, { conversationId: "conv-live", lastStepIdx: -1, lastMessageCount: 1 });
+	const key = engine === "acp" ? LIVE_KEY : `sid:${SID}`;
+	if (bound) store.set(key, { conversationId: "conv-live", lastStepIdx: -1, lastMessageCount: 1 });
 	const driver = new FakeDriver("conv-fresh");
 	const streamSimple = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
 		store,
-		acpDriver: driver,
+		acpDriver: engine === "acp" ? driver : undefined,
 		driver,
 		roundTrips: new ToolRoundTrips(driver),
-		engine: "acp",
+		engine,
 	});
 	await streamSimple(model, context, options).result();
 	return { store, request: driver.requests[0] };
@@ -124,6 +133,33 @@ describe("OMP one-shot calls ship their system prompt with /agy system-prompt of
 		const { request } = await turn(context, agentOptions(SID), false);
 		expect(request?.conversationId).toBeNull();
 		expect(request?.prompt).not.toContain(TITLE_INSTRUCTIONS);
+	});
+
+	it("also sends a title call's instructions on stream-json", async () => {
+		const prevRoot = process.env.AGY_AGENTS_ROOT;
+		const agentsRoot = fs.mkdtempSync(path.join(os.tmpdir(), "omp-oneshot-agents-"));
+		process.env.AGY_AGENTS_ROOT = agentsRoot;
+		try {
+			const { request } = await turn(titleCall(), { sessionId: SID, cwd: process.cwd() }, true, "stream-json");
+			expect(request?.agent).toBeTruthy();
+			const agentFile = path.join(agentsRoot, request!.agent!, "agent.md");
+			expect(fs.readFileSync(agentFile, "utf8")).toContain(TITLE_INSTRUCTIONS);
+		} finally {
+			if (prevRoot === undefined) delete process.env.AGY_AGENTS_ROOT;
+			else process.env.AGY_AGENTS_ROOT = prevRoot;
+			fs.rmSync(agentsRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps systemPrompt off for pi tool-less calls and OMP /btw side turns", async () => {
+		const sideId = `${SID}:side:15d741fa4ca556e9`;
+		const side = ompContext({ systemPrompt: [TITLE_INSTRUCTIONS], tools: OMP_TOOLS, messages: [ompUser("quick question")] });
+		const sideRes = await turn(side, agentOptions(sideId), false);
+		expect(sideRes.request?.prompt).not.toContain(TITLE_INSTRUCTIONS);
+
+		__setHostForTests("pi");
+		const piRes = await turn(titleCall(), { sessionId: SID, cwd: process.cwd() }, false);
+		expect(piRes.request?.prompt).not.toContain(TITLE_INSTRUCTIONS);
 	});
 });
 

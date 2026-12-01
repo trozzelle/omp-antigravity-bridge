@@ -142,6 +142,29 @@ function resolveAgyBinary(): string {
 	return process.env.AGY_BIN || "agy";
 }
 
+/** Map a warn-tier bridge event onto its user-facing toast text, or undefined
+ *  for silent exceptions (aborts, connection exits). */
+export function formatWarningToast(event: string, data?: unknown): string | undefined {
+	if (event.startsWith("abort:") || event === "connection-exited") return undefined;
+	const d = (data ?? {}) as Record<string, unknown>;
+	if (event === "round-trip-fail") {
+		return `Bridge tool call failed: ${String(d.name ?? "tool")} (${String(d.reason ?? "unknown")})`;
+	}
+	if (event === "stall" || event.startsWith("stall:")) {
+		return "Antigravity stalled with no output; the turn was stopped";
+	}
+	if (event === "timeout" || event.startsWith("timeout:")) {
+		return "Antigravity turn timed out";
+	}
+	if (event.startsWith("exit:") && event !== "exit:0") {
+		return "Antigravity process exited unexpectedly";
+	}
+	if (event === "turn-error") {
+		return `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
+	}
+	return `Antigravity warning: ${event}`;
+}
+
 export default async function (pi: ExtensionAPI): Promise<void> {
 	// Per-factory UI reference so child session_shutdown never clears the
 	// parent's UI context.
@@ -205,22 +228,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const isTimeout = event === "timeout" || event.startsWith("timeout:");
 		rawFileLog(event, data, level === "warn" && (isStall || isTimeout) ? "error" : level);
 		if (level !== "warn") return;
-		if (event.startsWith("abort:") || event === "connection-exited") return;
-		const d = (data ?? {}) as Record<string, unknown>;
-		let text: string;
-		if (event === "round-trip-fail") {
-			text = `Bridge tool call failed: ${String(d.name ?? "tool")} (${String(d.reason ?? "unknown")})`;
-		} else if (isStall) {
-			text = "Antigravity stalled with no output; the turn was stopped";
-		} else if (isTimeout) {
-			text = "Antigravity turn timed out";
-		} else if (event.startsWith("exit:") && event !== "exit:0") {
-			text = "Antigravity process exited unexpectedly";
-		} else if (event === "turn-error") {
-			text = `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
-		} else {
-			text = `Antigravity warning: ${event}`;
-		}
+		const text = formatWarningToast(event, data);
+		if (!text) return;
 		if (activeUi) activeUi.notify(text, "warning");
 		else console.error(`[antigravity-bridge] ${text}`);
 	};

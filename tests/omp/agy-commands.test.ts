@@ -213,6 +213,17 @@ describe("/agy settings on OMP 19.2", () => {
 		expect(notes.at(-1)?.level).toBe("error");
 		expect(JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8")).inactivityTimeoutMin).toBe(0);
 	});
+
+	it("formats ACP and stream-json stall/timeout warning toasts cleanly", async () => {
+		const { formatWarningToast } = await import("../../extensions/index.js");
+		expect(formatWarningToast("stall")).toBe("Antigravity stalled with no output; the turn was stopped");
+		expect(formatWarningToast("stall:t1")).toBe("Antigravity stalled with no output; the turn was stopped");
+		expect(formatWarningToast("timeout")).toBe("Antigravity turn timed out");
+		expect(formatWarningToast("timeout:t1")).toBe("Antigravity turn timed out");
+		expect(formatWarningToast("abort:1")).toBeUndefined();
+		expect(formatWarningToast("connection-exited")).toBeUndefined();
+		expect(formatWarningToast("turn-end")).toBe("Antigravity warning: turn-end");
+	});
 });
 
 describe("/agy tasks tail", () => {

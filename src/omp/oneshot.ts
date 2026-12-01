@@ -62,6 +62,6 @@ export function withOneshotSystemPrompt<C extends { systemPrompt: boolean }>(
 	config: C,
 	context: TranscriptContext,
 	options: unknown,
-): C {
+): Omit<C, "systemPrompt"> & { systemPrompt: boolean } {
 	return !config.systemPrompt && isOmpOneshotCall(context, options) ? { ...config, systemPrompt: true } : config;
 }

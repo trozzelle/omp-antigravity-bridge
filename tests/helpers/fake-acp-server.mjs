@@ -55,6 +55,7 @@ import fs from "node:fs";
 import readline from "node:readline";
 
 const scenario = process.env.ACP_FAKE_SCENARIO || "happy";
+const fakeSteps = process.env.ACP_FAKE_STEPS ? JSON.parse(process.env.ACP_FAKE_STEPS) : [];
 const sessionId = "fake-session-0001";
 let pendingPromptId = null;
 let streaming = false;
@@ -496,9 +497,8 @@ async function streamPrompt() {
   if (scenario === "async-tool-hang") {
     // One or more tool calls complete immediately (dropping pendingTools to 0)
     // and the turn then goes silent waiting for async background work.
-    const steps = JSON.parse(process.env.ACP_FAKE_STEPS || "[]");
-    for (let i = 0; i < steps.length; i += 1) {
-      const step = steps[i];
+    for (let i = 0; i < fakeSteps.length; i += 1) {
+      const step = fakeSteps[i];
       const toolCallId = `async-${i + 1}`;
       send({
         jsonrpc: "2.0",
