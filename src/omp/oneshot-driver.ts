@@ -84,6 +84,8 @@ export interface OneshotProviderDeps {
 	log: (event: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
 	/** Lifecycle sink for the throwaway drivers (the session driver's). */
 	driverLog?: StreamDriver["log"];
+	/** Non-empty when a required approval gate failed to stage (fail-closed). */
+	gateUnavailable?: () => string | undefined;
 }
 
 /** The session's provider for one-shot calls. Without a replay store agy's
@@ -104,6 +106,7 @@ export function createOneshotProvider(deps: OneshotProviderDeps): { streamSimple
 		store: deps.store,
 		driver,
 		roundTrips: new ToolRoundTrips(driver),
+		gateUnavailable: deps.gateUnavailable,
 		engine: "stream-json",
 		log: deps.log,
 	});

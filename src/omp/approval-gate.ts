@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { hookScriptSource, stageGateHooks } from "../approval-hook.js";
+import { gateHooksStaged, hookScriptSource, stageGateHooks } from "../approval-hook.js";
 import { loadConfig } from "../config.js";
 import { bridgeMcpConfigDir } from "../mcp-server.js";
 import { readOmpApprovalSettings } from "./approval-settings.js";
@@ -30,15 +30,21 @@ export interface OmpApprovalGateOptions {
 
 export function wireOmpApprovalGate(pi: ExtensionAPI, opts: OmpApprovalGateOptions): void {
 	const { handle } = opts;
-	if (opts.first) {
+	const scriptPath = approvalHookScriptPath();
+	// Stage on the first session OR whenever hooks/script are still absent (e.g.
+	// session 1 ran with gateMode "off" or failed mid-stage). Already-staged
+	// sessions leave the live script untouched so running hooks never read a
+	// half-written file; atomic rename protects any first-time write.
+	if (opts.first || !gateHooksStaged() || !fs.existsSync(scriptPath)) {
 		// 0600: the listener token is embedded (peer review 2026-09-07).
-		const scriptPath = approvalHookScriptPath();
 		fs.mkdirSync(path.dirname(scriptPath), { recursive: true, mode: 0o700 });
+		const tmpPath = `${scriptPath}.${process.pid}.${Date.now()}.tmp`;
 		fs.writeFileSync(
-			scriptPath,
+			tmpPath,
 			hookScriptSource({ port: handle.port, token: handle.realmToken, deadlineMs: opts.parkBudgetMs }),
 			{ mode: 0o600 },
 		);
+		fs.renameSync(tmpPath, scriptPath);
 		// Private per-pid staging (issue #5 isolation): the bridge add-dir only
 		// this realm's agy processes receive.
 		const staged = stageGateHooks(bridgeMcpConfigDir(), {

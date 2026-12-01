@@ -36,6 +36,7 @@ import { looksBackgroundNativeCall } from "./background-watch.js";
 import { SubagentRoster } from "./subagent-roster.js";
 import { clampOverflowUsage, toPiUsage } from "./stream-events.js";
 import { mapAgyToolToNative } from "./native-tools.js";
+import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
 import { SessionStore } from "./sessions.js";
@@ -46,7 +47,7 @@ import { GATE_MARKER, mapNativeToShadow, stripMarkerFields } from "./approval-ga
 import type { ApprovalDecision, ApprovalPayload, ApprovalParkApi } from "./mcp-server.js";
 import path from "node:path";
 import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput } from "./diff-render.js";
-import { stageSyspromptAgent } from "./sysprompt-agent.js";
+import { carrierScrubInfo, stageSyspromptAgent } from "./sysprompt-agent.js";
 import { buildImageNote, stagePromptImages } from "./prompt-images.js";
 import {
 	contextSystemPrompt,
@@ -264,7 +265,7 @@ export const SYSTEM_PROMPT_END = "[END SYSTEM PROMPT]";
  *  the user's machine must go through the bridge. Rides the systemPrompt
  *  gate: the note ships only when the system prompt ships. */
 export const TOOL_PRIORITY_NOTE =
-	"[Tool priority: this conversation runs inside pi, not as a standalone agy session; the user only sees what surfaces in pi. Native interactive tools, for example ask_question, never reach the user. When a Pi Bridge tool covers the same purpose, always use the Pi Bridge tool; for user questions use ask_user_question. Your native file tools such as view_file only read brain artifacts and reject real filesystem paths; for any path on the user's machine use the Pi Bridge tools (read, ls, grep, find, edit, write, bash). Image files are visible to you: the Pi Bridge read tool returns image files as visible images (png, jpg, webp, gif, bmp), so never claim you cannot view images. Extension Pi tools not declared directly are listed in bridge_tool_info; call bridge_tool_info to inspect their description and schema, then call bridge_call_tool to run them. When a bridge call answers STILL RUNNING, poll bridge_poll_result before doing other work: until you poll, the result (including any image) stays undelivered to you. Delegate subagent work the same way: when pi's tool list includes a delegation tool (for example subagent, Agent, agent_spawn, agent_wait, or subagent_run), always delegate through it and never through the native invoke_subagent, run_subagent, or manage_subagents; use native ones only if no pi delegation tool is listed, because native subagents run inside agy and are invisible to pi and anything watching it. Long-running bridge calls do not fail: after ~20 seconds the bridge answers STILL RUNNING with a callId; fetch the result with bridge_poll_result and poll until it lands. Your turn ends when your reply ends, and pi never waits for agy's own wake-ups: never let a native run_command go to the background (keep WaitMsBeforeAsync at 0 for foreground runs and native commands under two minutes, since longer foreground waits hit pi's idle cap and kill the turn; wrap long commands in timeout and run anything longer through the Pi Bridge bash tool, which keeps it inside your turn, and poll bridge_poll_result if it answers STILL RUNNING) and never use the native schedule tool or timers. A task left running when you reply outlives your turn: its wake-up cannot call Pi Bridge tools, and a delegated subagent session is already gone when it fires.]";
+	"[Tool priority: this conversation runs inside pi, not as a standalone agy session; the user only sees what surfaces in pi. Native interactive tools, for example ask_question, never reach the user. When a Pi Bridge tool covers the same purpose, always use the Pi Bridge tool; for user questions use ask_user_question. Your native file tools such as view_file only read brain artifacts and reject real filesystem paths; for any path on the user's machine use the Pi Bridge tools (read, ls, grep, find, edit, write, bash). Image files are visible to you: the Pi Bridge read tool returns image files as visible images (png, jpg, webp, gif, bmp), so never claim you cannot view images. Extension Pi tools not declared directly are listed in bridge_tool_info; call bridge_tool_info to inspect their description and schema, then call bridge_call_tool to run them. When a bridge call answers STILL RUNNING, poll bridge_poll_result before doing other work: until you poll, the result (including any image) stays undelivered to you. If a poll answer tells you to stop polling and end your turn, obey it: the result is delivered as your next message. Delegate subagent work the same way: when pi's tool list includes a delegation tool (for example subagent, Agent, agent_spawn, agent_wait, or subagent_run), always delegate through it and never through the native invoke_subagent, run_subagent, or manage_subagents; use native ones only if no pi delegation tool is listed, because native subagents run inside agy and are invisible to pi and anything watching it. Long-running bridge calls do not fail: after ~20 seconds the bridge answers STILL RUNNING with a callId; fetch the result with bridge_poll_result and poll until it lands. Your turn ends when your reply ends, and pi never waits for agy's own wake-ups: never let a native run_command go to the background (keep WaitMsBeforeAsync at 0 for foreground runs and native commands under two minutes, since longer foreground waits hit pi's idle cap and kill the turn; wrap long commands in timeout and run anything longer through the Pi Bridge bash tool, which keeps it inside your turn, and poll bridge_poll_result if it answers STILL RUNNING) and never use the native schedule tool or timers. A task left running when you reply outlives your turn: its wake-up cannot call Pi Bridge tools, and a delegated subagent session is already gone when it fires.]";
 
 /** Appended after the tool-priority note when the bridge runs in codemode
  *  configuration: the engine's catalog has no direct file tools, so the
@@ -272,6 +273,14 @@ export const TOOL_PRIORITY_NOTE =
  *  scripts. */
 export const CODEMODE_NOTE =
 	"This conversation runs in codemode configuration: the direct Pi file tools (read, ls, grep, find, edit, write, bash) are not in your tool list; call them from inside codemode scripts as tools.read, tools.ls, tools.grep, tools.find, tools.edit, tools.write, tools.bash. Long or multi-step file work belongs in one script, not many tool calls.";
+
+/** Appended after the tool-priority note when the engine's catalog actually
+ *  declares pi's builtins directly (bridgeTools "all" on ACP). On ACP the
+ *  native tools run agy-side and a silent native command past the bridge's
+ *  5-minute stall guard is killed, so the note must move long commands onto
+ *  the bridge bash surface where polls keep the call alive. */
+export const ACP_TOOL_NOTE =
+	"[ACP note: the Pi Bridge tools (read, ls, grep, find, edit, write, bash) are in your tool list; call them directly. For anything that may run longer than a minute use the Pi Bridge bash tool, never native run_command or execute: a silent native command running longer than five minutes is killed and its result is lost. Bridge bash calls are safe over long waits: the bridge answers STILL RUNNING with a callId and polling delivers the result even after many minutes. Keep native commands for short tasks only.]";
 
 /** Assemble the full agy prompt: system prompt block, pi-side digest, user
  *  prompt. Empty parts are dropped. Pure; exported for unit testing.
@@ -282,13 +291,12 @@ export function buildFullPrompt(
 	systemPrompt: string | undefined,
 	digest: string,
 	prompt: string,
-	options?: { codemodeOnly?: boolean; sendEmptySystemPrompt?: boolean },
+	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; sendEmptySystemPrompt?: boolean },
 ): string {
 	const parts: string[] = [];
 	if (systemPrompt || options?.sendEmptySystemPrompt) {
 		const body = systemPrompt ? `${systemPrompt}\n\n` : "";
-		const note = options?.codemodeOnly ? `${TOOL_PRIORITY_NOTE}\n\n${CODEMODE_NOTE}` : TOOL_PRIORITY_NOTE;
-		parts.push(`${SYSTEM_PROMPT_PREAMBLE}\n\n${body}${note}\n\n${SYSTEM_PROMPT_END}`);
+		parts.push(`${SYSTEM_PROMPT_PREAMBLE}\n\n${body}${toolNotes(options)}\n\n${SYSTEM_PROMPT_END}`);
 	}
 	if (digest) {
 		parts.push(`${DIGEST_PREAMBLE}\n\n${digest}`);
@@ -297,6 +305,15 @@ export function buildFullPrompt(
 		parts.push(prompt);
 	}
 	return parts.join("\n\n---\n\n");
+}
+
+/** Shared note composition for the system prompt block and the stream-json
+ *  staged agent file (which concatenates the notes without buildFullPrompt). */
+function toolNotes(options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean }): string {
+	const parts = [TOOL_PRIORITY_NOTE];
+	if (options?.acpToolsDirect) parts.push(ACP_TOOL_NOTE);
+	if (options?.codemodeOnly) parts.push(CODEMODE_NOTE);
+	return parts.join("\n\n");
 }
 
 /** Flatten any message content shape (string or content-block array) to text.
@@ -671,6 +688,9 @@ export interface NativeDisplayEvent {
 	 *  extension resolve the polled pi tool via the escalation registry. */
 	callId?: string;
 	path?: string;
+	/** Search target of a search-class native call (grep pattern, web
+	 *  query); read and command calls leave it undefined. */
+	query?: string;
 	command?: string;
 	output?: string;
 	diff?: string;
@@ -682,7 +702,7 @@ export interface NativeDisplayEvent {
  *  or chose not to show it; the provider does not tell the two apart. A
  *  completed or failed event the sink took never falls back to the
  *  provider's own thinking label (only a throwing sink does). */
-export type NativeEventSink = (event: NativeDisplayEvent) => string | void;
+export type NativeEventSink = (event: NativeDisplayEvent) => unknown;
 
 export interface StreamSimpleDeps {
 	entries: AgyModelEntry[];
@@ -714,6 +734,11 @@ export interface StreamSimpleDeps {
 	onNativeBackground?: (info: { conversationId: string; turnStartMs: number }) => void;
 	/** Subagent roster (both engines); folded from every activity. */
 	roster?: SubagentRoster;
+	/** Why the approval gate this session requires is not staged, or
+	 *  undefined when it is staged or not required. A set reason refuses
+	 *  provider turns: an unstaged gate would let agy's native tools run
+	 *  without the pi-side approval the config asked for. */
+	gateUnavailable?: () => string | undefined;
 	/** Session keys rotated on `session_compact` awaiting a one-shot
 	 *  compaction handoff into a fresh agy conversation. */
 	pendingCompactionHandoff?: Set<string>;
@@ -826,6 +851,9 @@ export interface PollView {
 	 *  markDelivered (the real poll path); poll() stays pure so internal
 	 *  peeks (escalatedNames) never mark. */
 	delivered?: boolean;
+	/** Still-running poll answers served to the model (the poll path only).
+	 *  The handoff in formatPollAnswer arms at POLL_HANDOFF_AFTER. */
+	pollAnswers?: number;
 	/** The agy conversation this call belongs to. Stamped at turn end so an
 	 *  unpolled result can be re-delivered to the right conversation
 	 *  (first-turn parks never reach the provider's store.set). */
@@ -836,6 +864,7 @@ export interface PollView {
  *  evict first (a running call is never evicted while a newer one is). */
 export class EscalationRegistry {
 	#calls = new Map<string, PollView>();
+	#waiters = new Map<string, Set<() => void>>();
 	#trim(): void {
 		// Soft cap: only settled entries evict. Evicting a RUNNING call would
 		// strand its result (settle becomes a no-op, poll reports unknown), so
@@ -861,6 +890,7 @@ export class EscalationRegistry {
 		e.isError = isError;
 		if (images.length > 0) e.images = images;
 		this.#trim();
+		this.#fireWaiters(callId);
 	}
 	settleFailed(callId: string, reason: string): void {
 		const e = this.#calls.get(callId);
@@ -868,6 +898,42 @@ export class EscalationRegistry {
 		e.state = "failed";
 		e.reason = reason;
 		this.#trim();
+		this.#fireWaiters(callId);
+	}
+
+	#fireWaiters(callId: string): void {
+		const waiters = this.#waiters.get(callId);
+		if (!waiters) return;
+		this.#waiters.delete(callId);
+		for (const wake of waiters) wake();
+	}
+
+	/** Resolve when the call settles, the window elapses, or signal aborts.
+	 *  Turn end and shutdown do not settle escalated entries (failAll spares
+	 *  them), so the abort listener and the window are the wake-up paths for
+	 *  abandoned polls. The caller re-reads through poll(), which stays the
+	 *  single pure read path. */
+	waitForSettle(callId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+		const entry = this.#calls.get(callId);
+		if (!entry || entry.state !== "running" || signal?.aborted) return Promise.resolve();
+		return new Promise<void>((resolve) => {
+			let done = false;
+			const waiters = this.#waiters.get(callId) ?? new Set<() => void>();
+			this.#waiters.set(callId, waiters);
+			const finish = () => {
+				if (done) return;
+				done = true;
+				clearTimeout(timer);
+				waiters.delete(finish);
+				if (waiters.size === 0 && this.#waiters.get(callId) === waiters) this.#waiters.delete(callId);
+				if (signal) signal.removeEventListener("abort", finish);
+				resolve();
+			};
+			waiters.add(finish);
+			const timer = setTimeout(finish, timeoutMs);
+			timer.unref?.();
+			if (signal) signal.addEventListener("abort", finish, { once: true });
+		});
 	}
 	poll(callId: string): PollView | undefined {
 		const e = this.#calls.get(callId);
@@ -882,6 +948,16 @@ export class EscalationRegistry {
 		if (!e || e.state === "running") return false;
 		e.delivered = true;
 		return true;
+	}
+
+	/** Count a STILL RUNNING answer served to the model (the poll path only).
+	 *  formatPollAnswer turns the count into a turn-end handoff at
+	 *  POLL_HANDOFF_AFTER; the settled result then reaches the model through
+	 *  the strand sweep instead of further polls. */
+	noteStillRunningPoll(callId: string): void {
+		const e = this.#calls.get(callId);
+		if (!e || e.state !== "running") return;
+		e.pollAnswers = (e.pollAnswers ?? 0) + 1;
 	}
 
 	/** Single-use claim of a done-but-undelivered result: returns the view
@@ -939,13 +1015,53 @@ export function formatEscalatedAck(e: BridgeEscalation): BridgeCallResultShape {
 				type: "text",
 				text: [
 					`STILL RUNNING: the pi tool "${e.name}" has not finished yet.`,
-					`Call ${POLL_TOOL_NAME} with callId "${e.callId}" to get the result. Poll again if it still reports running; you may do other work between polls.`,
-					"Do NOT end your turn while this call is unresolved: keep polling until it reports done or failed. Ending the turn strands the result.",
+					`Call ${POLL_TOOL_NAME} with callId "${e.callId}" to get the result. Call it again immediately after each answer: each poll now blocks up to 110 seconds and returns the moment the call settles. Do other work between polls only when that work is genuinely useful.`,
+					"Keep polling until the call reports done or failed. If a poll answer tells you to stop polling and end your turn, obey it: the bridge delivers the result as your next message in this conversation. Ending the turn on your own initiative, without that instruction, strands the result.",
 				].join("\n"),
 			},
 		],
 		isError: false,
 	};
+}
+
+/** Long-waiting bridge_poll_result (issue #29): a running call holds the
+ *  request up to POLL_WAIT_MS for an instant settle, because every early
+ *  STILL RUNNING costs agy a full LLM turn (quota + context). Settle wakes
+ *  the waiter immediately, so the window only bounds still-running holds;
+ *  110s stays under agy's ~180s request deadline with the 120s delegation
+ *  hold as production precedent, and a poll killed by that deadline is
+ *  harmless (abort skips the delivered mark). Turn end and shutdown do not
+ *  settle escalated entries (failAll spares them), so the abort and the
+ *  window are the wake-up paths for abandoned polls. An abort skips
+ *  markDelivered: marking a result the client never received would strand
+ *  it away from the redelivery paths. Accepted gap (unchanged): the mark
+ *  fires when the poll ANSWERS, not when the HTTP response lands. */
+export const POLL_WAIT_MS = 110_000;
+
+/** Still-running poll answers served before the poll answer switches to the
+ *  turn-end handoff. Every poll answer costs agy a full inference, so a
+ *  30-minute human-gated park costs roughly this constant plus the ack
+ *  instead of one call per minute; the settled result then reaches the
+ *  model through the dead-turn strand sweep (claimAllUndelivered is
+ *  registry-wide, so sibling parks ride the same handoff). */
+export const POLL_HANDOFF_AFTER = 3;
+
+export async function answerPoll(
+	roundTrips: Pick<ToolRoundTrips, "poll" | "markDelivered" | "waitForSettle" | "noteStillRunningPoll">,
+	callId: string,
+	signal: AbortSignal,
+	log?: (event: string, data?: unknown) => void,
+): Promise<BridgeCallResultShape> {
+	if (roundTrips.poll(callId)?.state === "running") {
+		await roundTrips.waitForSettle(callId, POLL_WAIT_MS, signal);
+	}
+	const view = roundTrips.poll(callId);
+	if (view && view.state === "running" && !signal.aborted) {
+		if ((view.pollAnswers ?? 0) >= POLL_HANDOFF_AFTER) log?.("poll-handoff", { callId, name: view.name });
+		roundTrips.noteStillRunningPoll(callId);
+	}
+	if (view && view.state !== "running" && !signal.aborted) roundTrips.markDelivered(callId);
+	return formatPollAnswer(callId, view);
 }
 
 export function formatPollAnswer(callId: string, view: PollView | undefined): BridgeCallResultShape {
@@ -961,8 +1077,16 @@ export function formatPollAnswer(callId: string, view: PollView | undefined): Br
 		};
 	}
 	if (view.state === "running") {
+		const handoff = (view.pollAnswers ?? 0) >= POLL_HANDOFF_AFTER;
 		return {
-			content: [{ type: "text", text: `STILL RUNNING: "${view.name}" (callId ${callId}) has not finished. Poll again later.` }],
+			content: [
+				{
+					type: "text",
+					text: handoff
+						? `STILL RUNNING: "${view.name}" (callId ${callId}) is taking long. Stop polling: end your turn now, and the bridge will deliver the result as your next message in this conversation. Do not call ${POLL_TOOL_NAME} again for this callId.`
+						: `STILL RUNNING: "${view.name}" (callId ${callId}) has not finished. Call ${POLL_TOOL_NAME} again now: it blocks up to 110 seconds and returns the moment the call settles.`,
+				},
+			],
 			isError: false,
 		};
 	}
@@ -1084,10 +1208,21 @@ export class ToolRoundTrips {
 		return this.#escalations.markDelivered(callId);
 	}
 
+	waitForSettle(callId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+		return this.#escalations.waitForSettle(callId, timeoutMs, signal);
+	}
+
 	/** Single-use claim of a settled-but-undelivered escalated result (the
 	 *  model ended its turn instead of polling). */
 	claimUndelivered(callId: string): (PollView & { callId: string }) | undefined {
 		return this.#escalations.claimUndelivered(callId);
+	}
+
+	/** Count a STILL RUNNING answer served to the model (the poll path only);
+	 *  formatPollAnswer turns the count into a turn-end handoff at
+	 *  POLL_HANDOFF_AFTER. */
+	noteStillRunningPoll(callId: string): void {
+		return this.#escalations.noteStillRunningPoll(callId);
 	}
 
 	/** Registry-wide sweep for done-but-undelivered results: a toolResult is
@@ -1549,11 +1684,14 @@ function emitToolUse(
 	stream.end();
 }
 
-/** ACP edit-class tool names that carry a file-path arg and land the file on
- *  disk (observed live: edit_file, create_file, write_file on agy 1.5.11).
- *  Read/execute tools also match the arg-shape heuristic but produce no diff
- *  (unchanged content), so the gate avoids mislabeling them as edits. */
-const ACP_EDIT_TOOLS = new Set(["edit_file", "create_file", "write_to_file", "write_file"]);
+/** ACP tool names that carry a file-path arg and land the file on disk.
+ *  Shared with the compaction fileOps classification (native-fileops.ts),
+ *  so the diff gate and the <modified-files> list agree on what an edit is. */
+const ACP_EDIT_TOOLS = ACP_MUTATING_TOOLS;
+
+/** agy ACP tools that read a file's content; the only native calls whose
+ *  path belongs in the compaction read list (#32). */
+const ACP_READ_TOOLS = new Set(["read_file", "view_file"]);
 
 // Module scope on purpose: Bun's transpiler turns function declarations inside
 // a switch body into case-local bindings, which later cases cannot reach (TDZ).
@@ -1564,12 +1702,21 @@ function callIdArg(args: Record<string, unknown>): string | undefined {
 	return typeof v === "string" && v.length > 0 ? v : undefined;
 }
 
-/** File-path argument of an ACP edit tool (observed: `file_path`); other
- *  tool kinds (execute, read) don't carry one. Returns undefined for
- *  non-edit tools. */
-function acpEditFileArg(args: Record<string, unknown>): string | undefined {
+/** File-path argument of an ACP tool call (observed: `file_path` on edits,
+ *  `AbsolutePath` on view_file). Returns undefined when no path-like arg
+ *  exists. */
+function acpFileArg(args: Record<string, unknown>): string | undefined {
 	for (const [k, v] of Object.entries(args)) {
 		if (typeof v === "string" && v.trim() && /file|path/i.test(k)) return v;
+	}
+	return undefined;
+}
+
+/** Search-target argument of an ACP search call (observed: grep_search's
+ *  `pattern`, search-family `query`). Returns undefined for other calls. */
+function acpQueryArg(args: Record<string, unknown>): string | undefined {
+	for (const [k, v] of Object.entries(args)) {
+		if (typeof v === "string" && v.trim() && /query|pattern/i.test(k)) return v;
 	}
 	return undefined;
 }
@@ -1607,7 +1754,7 @@ export function consumeActivity(
 			if (feats.engine === "acp" && feats.onNativeEvent) {
 				try {
 					const inline = feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "started", callId: callIdArg(activity.args) });
-					if (inline) appendThinking(stream, blocks, inline);
+					if (typeof inline === "string" && inline) appendThinking(stream, blocks, inline);
 				} catch { /* UI failure must not fail the generation. */ }
 			}
 			if (looksBackgroundNativeCall(activity.args)) feats.onBackgroundArg?.(activity.args);
@@ -1622,7 +1769,7 @@ export function consumeActivity(
 			//      output the stream-json engine produces, one readFileSync.
 			if (feats.engine === "acp") {
 				const d = activity.diff;
-				const editFile = ACP_EDIT_TOOLS.has(activity.name) ? acpEditFileArg(activity.args) : undefined;
+				const editFile = ACP_EDIT_TOOLS.has(activity.name) ? acpFileArg(activity.args) : undefined;
 				const file = d?.path ?? (editFile ? (path.isAbsolute(editFile) ? editFile : path.resolve(cwd, editFile)) : undefined);
 				let diffText = d ? formatInlineDiff(d.oldText ?? "", d.newText) : undefined;
 				if (!d && file) {
@@ -1635,15 +1782,23 @@ export function consumeActivity(
 					diffText = diffCtx.diffEdit(file, disk).text;
 				}
 				const command = ["CommandLine", "command_line", "command"].map((k) => activity.args[k]).find((v): v is string => typeof v === "string" && v.length > 0);
-				let inline: string | void = undefined;
+				// Read/search calls carry no diff; capture their target so the
+				// entry keeps the path/query and the compaction fileOps (#32)
+				// can list what agy read. Allowlist beats arg shape: a rename
+				// degrades to no capture, while shape-matching would list
+				// directories and command working dirs as read files.
+				const query = !d && !editFile && !command ? acpQueryArg(activity.args) : undefined;
+				const readArg = !d && !editFile && !command && !query && ACP_READ_TOOLS.has(activity.name) ? acpFileArg(activity.args) : undefined;
+				const readPath = readArg ? (path.isAbsolute(readArg) ? readArg : path.resolve(cwd, readArg)) : undefined;
+				let inline: unknown = undefined;
 				let displayed = false;
 				try {
 					if (feats.onNativeEvent) {
-						inline = feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "completed", path: file, command, output: activity.output, diff: diffText, callId: callIdArg(activity.args) });
+						inline = feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "completed", path: file ?? readPath, query, command, output: activity.output, diff: diffText, callId: callIdArg(activity.args) });
 						displayed = true;
 					}
 				} catch { /* A stale renderer must never fail the model turn. */ }
-				if (inline) appendThinking(stream, blocks, inline);
+				if (typeof inline === "string" && inline) appendThinking(stream, blocks, inline);
 				if (displayed) return "continue";
 				if (file) {
 					appendThinking(stream, blocks, `[agy edit: ${path.basename(file)}]\n`);
@@ -1708,7 +1863,7 @@ export function consumeActivity(
 			if (feats.engine === "acp" && feats.onNativeEvent) {
 				try {
 					const inline = feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "failed", output: activity.message, callId: activity.args ? callIdArg(activity.args) : undefined });
-					if (inline) appendThinking(stream, blocks, inline);
+					if (typeof inline === "string" && inline) appendThinking(stream, blocks, inline);
 					return "continue";
 				} catch { /* Fall back to a thinking label. */ }
 			}
@@ -1768,7 +1923,15 @@ async function runTurnDriver(
 	// Continuation: resolve parked round-trips from pi's toolResult messages,
 	// then re-attach to the still-running agy turn. No new user event is sent:
 	// agy receives the result via the bridge's MCP HTTP response.
-	const results = collectToolResults(context.messages, deps.roundTrips.pendingIds);
+	// Ephemeral passes (summaries, cache warming) and handoff passes with no
+	// live turn to reattach to never continue (#33): a stale pending
+	// toolResult would let a throwaway caller consume the live turn, or let
+	// the digest dispatch settle quietly over a stale escalated ack instead
+	// of shipping the handoff.
+	const collectibleIds = ephemeral || (compactionHandoff && !deps.driver.activeHandle)
+		? []
+		: deps.roundTrips.pendingIds;
+	const results = collectToolResults(context.messages, collectibleIds);
 	const isContinuation = results.length > 0;
 	// Scanned before the resolve loop: the pending set must still contain the
 	// parks being resolved. The steering floor is the session's dispatch
@@ -1838,6 +2001,11 @@ async function runTurnDriver(
 	// that survives its first pass is only findable here. Claims are
 	// single-use; entries stay pollable for a late model poll.
 	let redeliveryConversation: string | undefined;
+	// A strand redelivery into a conversation other than the current binding
+	// is a side trip: the answer belongs where the question was asked. The
+	// settle must keep the fresh record - the recreate check below must not
+	// read this as a mid-turn conversation recreation (#33).
+	let redeliverySideTrip = false;
 	const collectStranded = (): LateToolResult[] =>
 		deps.roundTrips.claimAllUndelivered().map((view) => {
 			redeliveryConversation ??= view.conversationId;
@@ -1845,7 +2013,7 @@ async function runTurnDriver(
 			return {
 				callId: view.callId,
 				name: view.name,
-				reason: "you never received this result: you ended your turn without calling bridge_poll_result",
+				reason: "the call settled after your turn ended; the result is delivered here so the work is not lost",
 				text: view.text ?? "(no output)",
 				isError: view.isError ?? false,
 				images: view.images,
@@ -1901,6 +2069,20 @@ async function runTurnDriver(
 			codemodeNote = true;
 		}
 	}
+	// The ACP note ships only when the engine's catalog actually declares
+	// pi's builtins: bridgeTools "all" on ACP AND bash in pi's active set
+	// (pi can start with a narrowed toolset; a hidden bash is a deliberate
+	// session-local override and keeps the note). Without the probe the note
+	// would point at tools agy cannot call and forbid its only working ones.
+	// Same staleness window as codemodeNote: a /agy bridge flip re-reads on
+	// the next conversation, the held one keeps its note until then.
+	let acpBashActive = true;
+	try {
+		acpBashActive = deps.hasActiveTool?.("bash") ?? true;
+	} catch {
+		acpBashActive = true;
+	}
+	const acpToolsDirect = deps.engine === "acp" && config.bridgeTools === "all" && acpBashActive;
 	// The sync orchestrator for THIS pass when the sync gate dispatched; the
 	// settle (and the park persist) sit outside the fresh-pass block, so the
 	// binding is function-level (the round-1 settle scope trap).
@@ -1916,6 +2098,7 @@ async function runTurnDriver(
 		// Dead turn: claim NOW (single-use). A live turn claims after outcome
 		// instead — claiming here would eat the post-outcome recovery.
 		if (!ephemeral) late.push(...collectStranded());
+		redeliverySideTrip = redeliveryConversation !== undefined && redeliveryConversation !== existing?.conversationId;
 		// A steer with a bound conversation leads the fresh dispatch instead of
 		// stopping quietly: the trailing user run becomes the prompt, so the
 		// message is answered rather than dropped or left to the digest window.
@@ -2098,7 +2281,7 @@ async function runTurnDriver(
 				// coordinator calls throw on invariants: both must fail the turn
 				// visibly, not surface as an unhandled rejection.
 				const input = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, sendEmptySystemPrompt: sys === "" }) + stageImageNote(syncImages),
+					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: sys === "" }) + stageImageNote(syncImages),
 					images: syncImages,
 				});
 				turn.bound(key);
@@ -2129,7 +2312,7 @@ async function runTurnDriver(
 						const freshSys = config.systemPrompt ? contextSystemPrompt(context, { skillsTool: deps.skillsToolOffered?.() === true }) : undefined;
 						const fresh = turn.loadFailed({
 							prompt:
-								buildFullPrompt(freshSys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, sendEmptySystemPrompt: freshSys === "" }) +
+								buildFullPrompt(freshSys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: freshSys === "" }) +
 								stageImageNote(syncImages),
 							images: syncImages,
 						});
@@ -2157,9 +2340,14 @@ async function runTurnDriver(
 		// agy's server-side prompt cache.
 		const wantDigest = (config.digest || compactionHandoff || compactionResume) && !runTruncated;
 		const maxChars = digestMaxCharsForEngine(engine, promptBytes);
+		// A late delivery into a conversation agy already holds stays digest-less
+		// (the digest would re-send context agy has); into a fresh conversation
+		// (post-preempt rotation, #33) the late prompt is the FIRST thing agy
+		// sees, so the digest must ship with it.
+		const digestSkipsLate = late.length > 0 && Boolean(existing?.conversationId);
 		const digestRes =
 			!syncTurn &&
-			wantDigest && maxChars !== null && late.length === 0 && !resume
+			wantDigest && maxChars !== null && !digestSkipsLate && !resume
 				? buildContextDigestResult(context.messages, watermark, {
 						bound: Boolean(existing?.conversationId),
 						seenSummaryId: existing?.digestSummaryId,
@@ -2242,16 +2430,19 @@ async function runTurnDriver(
 		let agent = config.agent;
 		if (deps.engine !== "acp") {
 			if (rawSysPrompt !== undefined && !config.agent) {
-				const stagedName = stageSyspromptAgent(
-					[
-						SYSTEM_PROMPT_PREAMBLE,
-						rawSysPrompt,
-						codemodeNote ? `${TOOL_PRIORITY_NOTE}\n\n${CODEMODE_NOTE}` : TOOL_PRIORITY_NOTE,
-					]
-						.filter((part) => part.length > 0)
-						.join("\n\n"),
-				);
+				const stagedBody = [
+					SYSTEM_PROMPT_PREAMBLE,
+					rawSysPrompt,
+					toolNotes({ codemodeOnly: codemodeNote, acpToolsDirect }),
+				]
+					.filter((part) => part.length > 0)
+					.join("\n\n");
+				const stagedName = stageSyspromptAgent(stagedBody);
 				if (stagedName) {
+					// Issue #30 telemetry: separates "scrub ran, still 429" from
+					// "pi reworded upstream and the scrub no longer matches".
+					const scrub = carrierScrubInfo(stagedBody);
+					deps.log?.("sysprompt-scrub", { opening: scrub.opening, docsLine: scrub.docsLine }, "info");
 					agent = stagedName;
 					sysPrompt = undefined;
 					stagedAgentName = stagedName;
@@ -2298,7 +2489,7 @@ async function runTurnDriver(
 						// Both features off: the variant would equal the plain prompt.
 						if (fbSys === undefined && !freshDigest?.text) return undefined;
 						return {
-							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, sendEmptySystemPrompt: fbSys === "" }) + stageImageNote(runImages),
+							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: fbSys === "" }) + stageImageNote(runImages),
 							contextBlock: freshDigest?.text
 								? {
 										uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
@@ -2308,10 +2499,15 @@ async function runTurnDriver(
 						};
 					})()
 				: undefined;
+		// Late delivery keeps the context-free framing only when agy already
+		// holds the conversation; a fresh conversation gets the full composition
+		// (system prompt + digest) with the late results appended (#33).
+		const freshLate = late.length > 0 && !existing?.conversationId;
 		const fullPrompt =
-			(late.length > 0
+			(late.length > 0 && !freshLate
 				? buildLateResultPrompt(late, deliveredPrompt || undefined)
-				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, sendEmptySystemPrompt: sysPrompt === "" })) +
+				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: sysPrompt === "" }) +
+					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : "")) +
 			stageImageNote(runImages);
 		if (!syncTurn) {
 			try {
@@ -2654,8 +2850,12 @@ async function runTurnDriver(
 		// #1). The recreation turn itself is past the gate, so it is the
 		// documented residual; recovery starts on the next turn.
 		if (existing?.conversationId && outcome.conversationId !== existing.conversationId) {
-			store.delete(key);
-			stagedAgentByConversation.delete(existing.conversationId);
+			if (redeliverySideTrip) {
+				deps.log?.("redelivery-side-trip", { conversation: outcome.conversationId, key }, "info");
+			} else {
+				store.delete(key);
+				stagedAgentByConversation.delete(existing.conversationId);
+			}
 		} else if (outcome.status === "OK" && !outcome.aborted) {
 			if (rotationGuardArmed()) {
 				deps.log?.("rotation-binding-deferred", { conversation: outcome.conversationId, key }, "info");
@@ -2788,6 +2988,19 @@ export function createStreamSimple(
 				blocks,
 				"error",
 				"Plan mode cannot be enforced on provider turns: the agy CLI stages a plan and executes writes in the same turn (probed 2026-10-07, google-antigravity/antigravity-cli#1181), and provider plan turns are disabled on ACP too. /agy mode accept-edits, and enforce review-only in the host.",
+			);
+			return stream;
+		}
+		const gateMissing = deps.gateUnavailable?.();
+		if (gateMissing) {
+			const partial = newAssistant(model);
+			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false };
+			deps.log?.("turn-error", { reason: "approval-gate-unavailable" }, "warn");
+			finalize(
+				stream,
+				blocks,
+				"error",
+				`The approval gate is required but not active (${gateMissing}), so agy's native tools would run without pi-side approval. Restart pi; /agy doctor shows the bridge state.`,
 			);
 			return stream;
 		}

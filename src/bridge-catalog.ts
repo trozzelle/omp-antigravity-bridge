@@ -1,14 +1,16 @@
-import type { BridgeTools } from "./config.js";
+import type { BridgeTools, Engine } from "./config.js";
 import { POLL_TOOL_NAME } from "./provider.js";
 import { ACTIVATE_SKILL_TOOL_NAME } from "./skills.js";
 import { OMP_APPROVAL_TOOL_NAME } from "./omp/approval-tool.js";
-import { isOmpHarnessTool, isOmpMcpTool } from "./omp/tool-catalog.js";
+import { isOmpDefaultBuiltin, isOmpHarnessTool, isOmpMcpTool } from "./omp/tool-catalog.js";
 import { toPlainJsonSchema } from "./omp/tool-schema.js";
 
 export interface BridgeToolInfo {
 	name: string;
 	description?: string;
 	parameters?: object;
+	// Pi 1.x carries the full source identity: core builtins and builtin
+	// extensions share source "builtin"; only path distinguishes them.
 	sourceInfo?: { source?: string; path?: string };
 	/** OMP: set on MCP-backed tools. */
 	mcpServerName?: string;
@@ -21,6 +23,21 @@ const MAX_INFO_TOOLS_PER_CALL = 20;
 
 /** Pi's seven built-in default tools; only these stay always-loaded when active. */
 const PI_DEFAULT_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
+/** Pi 1.x builtin extensions whose tools run pi-side (the engine has no native
+ *  twin), so they bridge on both engines through the proxied info/call pair. */
+const PI_BUILTIN_MCP_PATHS = new Set(["builtin:mcp", "builtin:tool-search"]);
+
+function isBuiltinMcp(tool: BridgeToolInfo): boolean {
+	const info = tool.sourceInfo;
+	return info?.source === "builtin" && PI_BUILTIN_MCP_PATHS.has(info.path ?? "");
+}
+
+/** Core builtins (builtin:read, builtin:powershell, builtin:codemode, ...):
+ *  the native-execution concern of the engine carve-outs applies to these
+ *  only; builtin MCP/discovery tools are not core builtins for filtering. */
+function isCoreBuiltin(tool: BridgeToolInfo): boolean {
+	return tool.sourceInfo?.source === "builtin" && !isBuiltinMcp(tool);
+}
 
 const BRIDGE_INTERNAL_TOOLS = new Set([
 	"AskAntigravity",
@@ -54,6 +71,7 @@ export function serializeToolSchema(parameters?: object): object {
  * A stale tools/call must not bypass a disabled Pi tool. */
 export function bridgedPiTools(
 	all: BridgeToolInfo[], active: readonly string[], mode: BridgeTools, hidden: ReadonlySet<string>,
+	engine: Engine,
 ): BridgeToolInfo[] {
 	if (mode === "none") return [];
 	const enabled = new Set(active);
@@ -67,11 +85,21 @@ export function bridgedPiTools(
 		(mode === "codemode"
 			// Codemode mode: pi's builtin codemode tool is the one builtin that
 			// bridges (scripts reach the rest pi-side); the info/call pair covers
-			// tools the engine should not call directly.
-			? tool.name === "codemode" || tool.sourceInfo?.source !== "builtin"
+			// tools the engine should not call directly. Builtin MCP/discovery
+			// tools run pi-side, so they ride the pair here too (#34).
+			? tool.name === "codemode" || !isCoreBuiltin(tool)
 			: mode === "mcp"
-				? /pi-mcp-adapter/.test(tool.sourceInfo?.source ?? "") || isOmpMcpTool(tool)
-				: tool.sourceInfo?.source !== "builtin"),
+				? /pi-mcp-adapter/.test(tool.sourceInfo?.source ?? "") || isBuiltinMcp(tool) || isOmpMcpTool(tool)
+				// ACP must declare pi's default builtins directly: its native tool
+				// calls execute agy-side (provider Gate C), so pi's tools would be
+				// unreachable pi-side and long commands would bypass the poll
+				// machinery entirely. Limited to the seven defaults: a builtin like
+				// codemode stays codemode-mode-only on both engines. stream-json
+				// keeps the DEFAULTS native too: its native commands also run
+				// agy-side (pi only re-executes read-only calls for card
+				// rendering). Builtin MCP/discovery tools are different: they run
+				// pi-side on both engines, so they bridge like any extension tool.
+				: !isCoreBuiltin(tool) || (engine === "acp" && (PI_DEFAULT_TOOLS.has(tool.name) || isOmpDefaultBuiltin(tool.name)))),
 	);
 }
 
@@ -80,7 +108,7 @@ export function partitionBridgeTools<T extends BridgeToolInfo>(tools: readonly T
 	const direct: T[] = [];
 	const proxied: T[] = [];
 	for (const tool of tools) {
-		if (PI_DEFAULT_TOOLS.has(tool.name)) direct.push(tool);
+		if (PI_DEFAULT_TOOLS.has(tool.name) || isOmpDefaultBuiltin(tool.name)) direct.push(tool);
 		else proxied.push(tool);
 	}
 	return { direct, proxied };

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import bridgeExtension from "../../extensions/index.js";
+import { saveConfig } from "../../src/config.js";
 import { __setHostForTests } from "../../src/omp/host.js";
 import { __resetRealmForTests, type BridgeStreamSimple } from "../../src/runtime.js";
 import { model, OMP_SYSTEM_PROMPT, OMP_TOOLS, ompContext, ompUser } from "./fixtures/omp-context.js";
@@ -99,16 +100,30 @@ async function firstPrompt(): Promise<string> {
 	return prompt;
 }
 
-const ENV_KEYS = ["HOME", "PI_CODING_AGENT_DIR", "AGY_BIN", "AGY_ENGINE", "ACP_FAKE_SCENARIO", "ACP_FAKE_LOG"] as const;
+const ENV_KEYS = [
+	"HOME",
+	"PI_CODING_AGENT_DIR",
+	"AGY_BIN",
+	"AGY_ENGINE",
+	"AGY_APPROVALS",
+	"AGY_APPROVALS_MODE",
+	"AGY_BRIDGE_TOOLS",
+	"ACP_FAKE_SCENARIO",
+	"ACP_FAKE_LOG",
+] as const;
 const savedEnv = new Map<string, string | undefined>(ENV_KEYS.map((key) => [key, process.env[key]]));
 
 beforeEach(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "omp-skills-offered-"));
 	acpLog = path.join(tmp, "acp.jsonl");
+	const home = path.join(tmp, "home");
+	fs.mkdirSync(home, { recursive: true });
 	const bin = path.join(tmp, "bin", "agy");
 	fs.mkdirSync(path.dirname(bin), { recursive: true });
 	fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = "acp" ] && exec "${process.execPath}" "${FAKE_ACP_SERVER}"\nexit 1\n`, { mode: 0o755 });
-	process.env.HOME = path.join(tmp, "home");
+	for (const key of ENV_KEYS) delete process.env[key];
+	process.env.HOME = home;
+	vi.spyOn(os, "homedir").mockReturnValue(home);
 	process.env.PI_CODING_AGENT_DIR = path.join(tmp, "agent");
 	process.env.AGY_BIN = bin;
 	process.env.AGY_ENGINE = "acp";
@@ -134,18 +149,27 @@ afterEach(async () => {
 describe("activate_skill in the reduced system prompt (OMP)", () => {
 	it("points agy at activate_skill when the bridge serves the session's skills", async () => {
 		const session = await startSession();
-		const prompt = await firstPrompt();
-		expect(prompt).toContain("activate_skill");
-		expect(prompt).toContain("brainstorming");
-		await session.shutdown();
+		try {
+			const prompt = await firstPrompt();
+			expect(prompt).toContain("activate_skill");
+			expect(prompt).toContain("brainstorming");
+		} finally {
+			await session.shutdown();
+		}
 	}, 30_000);
 
 	it("leaves activate_skill out when the bridge failed to start", async () => {
+		// With the approval gate enabled (OMP auto fails closed without a
+		// readable settings registry), a failed listener refuses turns up front.
+		saveConfig({ approvals: { gateMode: "off", mode: "ask" } });
 		listener.fails = true;
 		const session = await startSession();
-		const prompt = await firstPrompt();
-		expect(prompt).toContain("<repo-rules>");
-		expect(prompt).not.toContain("activate_skill");
-		await session.shutdown();
+		try {
+			const prompt = await firstPrompt();
+			expect(prompt).toContain("<repo-rules>");
+			expect(prompt).not.toContain("activate_skill");
+		} finally {
+			await session.shutdown();
+		}
 	}, 30_000);
 });

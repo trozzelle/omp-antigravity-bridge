@@ -101,6 +101,6 @@ test("the approval tool is never bridged to agy", () => {
 		{ name: OMP_APPROVAL_TOOL_NAME, sourceInfo: { source: "extension" } },
 		{ name: "todo_write", sourceInfo: { source: "extension" } },
 	];
-	const bridged = bridgedPiTools(tools, [OMP_APPROVAL_TOOL_NAME, "todo_write"], "all", new Set());
+	const bridged = bridgedPiTools(tools, [OMP_APPROVAL_TOOL_NAME, "todo_write"], "all", new Set(), "acp");
 	assert.deepEqual(bridged.map((t) => t.name), ["todo_write"]);
 });
