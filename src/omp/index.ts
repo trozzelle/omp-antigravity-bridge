@@ -9,17 +9,14 @@
 export { acpPermissionPolicy, effectiveGateMode, readOmpApprovalSettings } from "./approval-settings.js";
 export { wireOmpApprovalGate } from "./approval-gate.js";
 export {
-	NATIVE_EVENT_CARD,
 	POLL_RUN_CARD,
 	emitDisplayCard,
-	nativeEventSummary,
 	nativeStepMode,
-	nativeStepTrace,
 	pollRunSummary,
 	registerCardContextFilter,
 	registerCardRenderers,
 } from "./cards.js";
-export { toNativeSteps, type NativeSteps } from "./config.js";
+export type { NativeSteps } from "./config.js";
 export type { DialogRow } from "./dialog-types.js";
 export {
 	createOmpOneshots,
@@ -27,12 +24,14 @@ export {
 	ompRefusesPatchCleanup,
 	ompSessionKind,
 	setupOmpHost,
+	shouldRegisterReplayWrapper,
 	watchOmpModelChanges,
 } from "./extension.js";
 export { isOmpHost } from "./host.js";
 export { importLegacyDialogs } from "./legacy-ui.js";
-export { applySettingsChange, type PendingConfig } from "./settings.js";
-export { NATIVE_STEPS_ROW_ID, nativeStepsPickerRows, nativeStepsSettingsRows, runStepsCommand } from "./native-steps.js";
+export { collectOmpNativeFileOps, emitNativeEventStep } from "./native-fileops.js";
+export { applySettingsChange } from "./settings.js";
+export { nativeStepsPickerRows, nativeStepsSettingsRows, runStepsCommand } from "./native-steps.js";
 export { showReport } from "./report.js";
 export { ompSettingsMenu } from "./pickers.js";
 export { sessionKindOf, type SessionKind } from "./runtime.js";

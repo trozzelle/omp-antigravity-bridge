@@ -702,7 +702,7 @@ export interface NativeDisplayEvent {
  *  or chose not to show it; the provider does not tell the two apart. A
  *  completed or failed event the sink took never falls back to the
  *  provider's own thinking label (only a throwing sink does). */
-export type NativeEventSink = ((event: NativeDisplayEvent) => string | undefined) | ((event: NativeDisplayEvent) => void);
+export type NativeEventSink = (event: NativeDisplayEvent) => unknown;
 
 export interface StreamSimpleDeps {
 	entries: AgyModelEntry[];
@@ -1790,7 +1790,7 @@ export function consumeActivity(
 				const query = !d && !editFile && !command ? acpQueryArg(activity.args) : undefined;
 				const readArg = !d && !editFile && !command && !query && ACP_READ_TOOLS.has(activity.name) ? acpFileArg(activity.args) : undefined;
 				const readPath = readArg ? (path.isAbsolute(readArg) ? readArg : path.resolve(cwd, readArg)) : undefined;
-				let inline: string | void = undefined;
+				let inline: unknown = undefined;
 				let displayed = false;
 				try {
 					if (feats.onNativeEvent) {

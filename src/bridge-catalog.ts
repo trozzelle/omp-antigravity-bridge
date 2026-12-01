@@ -2,7 +2,7 @@ import type { BridgeTools, Engine } from "./config.js";
 import { POLL_TOOL_NAME } from "./provider.js";
 import { ACTIVATE_SKILL_TOOL_NAME } from "./skills.js";
 import { OMP_APPROVAL_TOOL_NAME } from "./omp/approval-tool.js";
-import { isOmpHarnessTool, isOmpMcpTool } from "./omp/tool-catalog.js";
+import { isOmpDefaultBuiltin, isOmpHarnessTool, isOmpMcpTool } from "./omp/tool-catalog.js";
 import { toPlainJsonSchema } from "./omp/tool-schema.js";
 
 export interface BridgeToolInfo {
@@ -99,7 +99,7 @@ export function bridgedPiTools(
 				// agy-side (pi only re-executes read-only calls for card
 				// rendering). Builtin MCP/discovery tools are different: they run
 				// pi-side on both engines, so they bridge like any extension tool.
-				: !isCoreBuiltin(tool) || (engine === "acp" && PI_DEFAULT_TOOLS.has(tool.name))),
+				: !isCoreBuiltin(tool) || (engine === "acp" && (PI_DEFAULT_TOOLS.has(tool.name) || isOmpDefaultBuiltin(tool.name)))),
 	);
 }
 
@@ -108,7 +108,7 @@ export function partitionBridgeTools<T extends BridgeToolInfo>(tools: readonly T
 	const direct: T[] = [];
 	const proxied: T[] = [];
 	for (const tool of tools) {
-		if (PI_DEFAULT_TOOLS.has(tool.name)) direct.push(tool);
+		if (PI_DEFAULT_TOOLS.has(tool.name) || isOmpDefaultBuiltin(tool.name)) direct.push(tool);
 		else proxied.push(tool);
 	}
 	return { direct, proxied };

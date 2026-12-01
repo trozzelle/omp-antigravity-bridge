@@ -3,6 +3,7 @@
 // pi, so an upstream change near it merges without touching OMP logic.
 
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { Engine } from "../config.js";
 import { loadOmpSettingsLookup } from "./approval-settings.js";
 import { initHost, isOmpHost } from "./host.js";
 import { ModelChangeTracker } from "./model-change.js";
@@ -45,7 +46,7 @@ export function watchOmpModelChanges(
  *  global config a throwaway agy would see other sessions' bridges.
  *  Undefined under pi, on ACP, or without an isolated home. */
 export function createOmpOneshots(
-	engine: "stream-json" | "acp",
+	engine: Engine,
 	isolatedHome: boolean,
 	deps: OneshotProviderDeps,
 ): ReturnType<typeof createOneshotProvider> | undefined {
@@ -70,4 +71,12 @@ export function ompRefusesPatchCleanup(ui: Pick<ExtensionUIContext, "notify"> | 
 	if (!isOmpHost()) return false;
 	ui?.notify("patch-cleanup only applies to pi installs; nothing to clean under OMP.", "info");
 	return true;
+}
+
+/** Whether to register the display-only `antigravity` replay wrapper tool.
+ *  OMP ignores pi 1.x's `prepareLoadout` / `exposure` hiding fields, and ACP
+ *  turns never invoke the replay wrapper (Gate C), so omitting it on OMP ACP
+ *  keeps it out of every model's tool list and discovery catalog. */
+export function shouldRegisterReplayWrapper(engine: Engine): boolean {
+	return !(isOmpHost() && engine === "acp");
 }

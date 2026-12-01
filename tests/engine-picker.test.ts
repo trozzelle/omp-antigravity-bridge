@@ -234,7 +234,7 @@ test("settings action row: value-less, so Enter resolves the menu instead of cyc
 
 // --- stream-json consent gate (google-antigravity/antigravity-cli#1890) ---
 
-import { saveConfig } from "../src/config.js";
+import { loadConfig, saveConfig } from "../src/config.js";
 import {
 	shouldWarnStreamJson,
 	SHOW_STREAM_JSON_WARNING_ITEMS,
@@ -335,6 +335,7 @@ test("warning gate: acknowledgment round-trips through saveConfig/loadConfig", (
 		const file = JSON.parse(fs.readFileSync(p, "utf8")) as { engine?: string; streamJsonAcknowledged?: boolean };
 		assert.equal(file.engine, "stream-json");
 		assert.equal(file.streamJsonAcknowledged, true);
+		assert.equal(loadConfig(p).streamJsonAcknowledged, true);
 	} finally {
 		fs.rmSync(path.dirname(p), { recursive: true, force: true });
 	}

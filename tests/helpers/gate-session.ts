@@ -15,7 +15,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 
 type Handler = (event: unknown, ctx: unknown) => void | Promise<void>;
 
-const AGY_ENV_KEYS = ["AGY_ENGINE", "AGY_APPROVALS", "AGY_APPROVALS_MODE", "AGY_BRIDGE_TOOLS"] as const;
+const AGY_ENV_KEYS = ["AGY_ENGINE", "AGY_APPROVALS", "AGY_APPROVALS_MODE", "AGY_BRIDGE_TOOLS", "AGY_ASK_TOOL"] as const;
 const SCRATCH_ENV_KEYS = ["PI_CODING_AGENT_DIR", "HOME", "AGY_BIN"] as const;
 
 /** Minimal Antigravity model ref for driving the registered streamSimple. */
