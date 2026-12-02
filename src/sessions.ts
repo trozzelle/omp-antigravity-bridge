@@ -164,24 +164,38 @@ export class SessionStore {
 		} catch {
 			/* missing or corrupt  -  start from empty */
 		}
+		// Claim the dirty and removed keys synchronously with the merge: a
+		// set() or delete() that lands while the write below is in flight marks
+		// its key again for the persist it queued. Clearing after the await
+		// dropped that mark, and the queued persist then wrote the old disk
+		// value back over the newer record.
+		const dirty = [...this.dirty];
+		const removed = [...this.removed];
+		this.dirty.clear();
+		this.removed.clear();
 		const merged: StoreMap = { ...disk };
-		for (const key of this.dirty) {
+		for (const key of dirty) {
 			merged[key] = this.cache[key];
 		}
-		for (const key of this.removed) {
+		for (const key of removed) {
 			delete merged[key];
 		}
 
 		const tmp = `${this.path}.${process.pid}.tmp`;
-		await fs.promises.writeFile(tmp, JSON.stringify(merged, null, 2) + "\n", {
-			mode: 0o600,
-		});
-		await fs.promises.rename(tmp, this.path);
-		this.dirty.clear();
-		// Mirror dirty: once the deletion is durable, stop re-asserting it. A
-		// later unrelated persist must not destroy a record another process
-		// wrote for that key after our delete landed.
-		this.removed.clear();
+		try {
+			await fs.promises.writeFile(tmp, JSON.stringify(merged, null, 2) + "\n", {
+				mode: 0o600,
+			});
+			await fs.promises.rename(tmp, this.path);
+		} catch (err) {
+			// Re-mark what this write failed to land, unless a newer set() or
+			// delete() already re-marked the key. Once a deletion is durable it
+			// stops being re-asserted: a later unrelated persist must not destroy
+			// a record another process wrote for that key after our delete landed.
+			for (const key of dirty) if (!this.removed.has(key)) this.dirty.add(key);
+			for (const key of removed) if (!this.dirty.has(key)) this.removed.add(key);
+			throw err;
+		}
 	}
 
 	/** Wipe all session bindings (forces fresh agy conversations on every

@@ -12,6 +12,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 - omp: OMP's `/handoff` on ACP may fill the whole ACP message with its context digest instead of the 24k-char per-turn cap (oneshot)
 - omp: bridged calls to OMP's `task` tool get the 120 s delegation window before the poll handoff, like pi's subagent tools, instead of the 20 s early ack (catalog)
 - omp: drop OMP's `## MCP Tool Commands` prompt section and fold the added `mcp__*` entries of MCP mount notices into one line; those tools ride the bridge pair, and large MCP servers pushed the first turn past the ACP message budget (context)
+- omp: a session record written while a store write is in flight is no longer overwritten by the old disk value (sessions) [upstreamable]
 
 ## v1.17.2-omp.3 - 2026-12-01
 
