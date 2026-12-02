@@ -6,6 +6,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 - omp: bridge OMP's pi-side builtins (`ask`, `task`, `todo`, `lsp`, `eval`, `web_search`, ...) to agy through `bridge_tool_info`/`bridge_call_tool` on both engines; `checkpoint`, `rewind`, `new_context` and OMP's harness tools stay unbridged, and `smoke:omp` fails on an unclassified builtin (catalog)
 - omp: path arguments into a removed staged agy home resolve to the shared Gemini home it linked, so files agy names after a pi restart open; payloads, live homes, private files, bare link paths and `..` paths stay as written (bridge) [upstreamable]
+- omp: honour `toolChoice: "none"`: bridged tool calls are refused in-turn and the model is told to answer in text, so OMP's `/handoff` on ACP no longer fails with "produced no content" (provider) [upstreamable]
 
 ## v1.17.2-omp.3 - 2026-12-01
 

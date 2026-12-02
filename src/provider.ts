@@ -236,6 +236,17 @@ export const RESUME_PROMPT =
 export const COMPACTION_RESUME_PROMPT =
 	"[The conversation was compacted into a summary and moved to a fresh Antigravity session. Continue the task from the compaction summary and any recent context above without repeating completed actions.]";
 
+/** Prompt note for calls made with `toolChoice: "none"` (OMP's /handoff and
+ *  forced-text turns): the caller runs no tool loop, so a toolUse reply is an
+ *  empty answer to it. */
+export const TOOLS_DISABLED_NOTE =
+	"[Tool calls are disabled for this request. Do not call any tool; answer in text only, from the context you already have.]";
+
+/** Error result a bridge call gets on a `toolChoice: "none"` call instead of
+ *  parking into a toolUse the caller would never execute. */
+export const TOOLS_DISABLED_RESULT =
+	"Refused: tool calls are disabled for this request. Do not call any tool; answer in text only, from the context you already have.";
+
 export const DIGEST_PREAMBLE =
 	"[The following is context from the broader pi session that this Antigravity turn was not directly spawned for: compaction summaries and turns handled by other providers or pi's own tools. Your own prior turns are already in your conversation history. Use this for continuity only.]";
 
@@ -1907,6 +1918,11 @@ async function runTurnDriver(
 	const compactionHandoff =
 		!ephemeral && !existing?.conversationId && Boolean(deps.pendingCompactionHandoff?.has(key));
 	const messageCount = context.messages.length;
+	// The caller runs no tool loop for this call (OMP's /handoff passes
+	// toolChoice "none"): a parked bridge call would end the reply with a
+	// toolUse nobody executes and no text, so bridge calls are refused in-turn
+	// and the model is told to answer in text.
+	const toolsDisabled = options?.toolChoice === "none";
 	const config = withOneshotSystemPrompt(loadConfig(), context, options);
 	// Settle bookkeeping shared by both store.set paths: the boundary
 	// fingerprint validates next turn's delta window, and the compaction
@@ -2226,6 +2242,7 @@ async function runTurnDriver(
 				}
 			}
 		}
+		if (toolsDisabled && deliveredPrompt) deliveredPrompt += `\n\n${TOOLS_DISABLED_NOTE}`;
 		// --- sync handoff mode (opt-in via AGY_HANDOFF=sync, ACP-only) ---
 		// The checkpoint/plan owns continuity instead of the digest: history
 		// ships as a framed resource block, the record persists the zeroed
@@ -2282,7 +2299,7 @@ async function runTurnDriver(
 				// coordinator calls throw on invariants: both must fail the turn
 				// visibly, not surface as an unhandled rejection.
 				const input = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: sys === "" }) + stageImageNote(syncImages),
+					prompt: buildFullPrompt(sys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: sys === "" }) + stageImageNote(syncImages),
 					images: syncImages,
 				});
 				turn.bound(key);
@@ -2313,7 +2330,7 @@ async function runTurnDriver(
 						const freshSys = config.systemPrompt ? contextSystemPrompt(context, { skillsTool: deps.skillsToolOffered?.() === true }) : undefined;
 						const fresh = turn.loadFailed({
 							prompt:
-								buildFullPrompt(freshSys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: freshSys === "" }) +
+								buildFullPrompt(freshSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: freshSys === "" }) +
 								stageImageNote(syncImages),
 							images: syncImages,
 						});
@@ -2573,7 +2590,8 @@ async function runTurnDriver(
 	// Issue #16 guard: quota reclassification applies to text-only turns only.
 	let sawToolOrThought = false;
 	const feats: ActivityFeatures = {
-		replay: deps.replay,
+		// Native re-exec and wrapper replays end the call with toolUse too.
+		replay: toolsDisabled ? undefined : deps.replay,
 		nativeActive: deps.nativeActive,
 		roundTrips: deps.roundTrips,
 		engine: deps.engine,
@@ -2590,6 +2608,13 @@ async function runTurnDriver(
 			const activity = await h.next();
 			if (!activity) break;
 			if (activity.type !== "text" && activity.type !== "usage") sawToolOrThought = true;
+			if (toolsDisabled && activity.type === "bridge_call") {
+				// Answers the parked MCP call (an approval ticket reads as a deny),
+				// so agy's turn keeps going and the model replies in text.
+				deps.roundTrips.resolve(activity.callId, TOOLS_DISABLED_RESULT, true);
+				deps.log?.("bridge-call-refused", { tool: activity.name, reason: "toolChoice none" }, "info");
+				continue;
+			}
 			if (consumeActivity(stream, blocks, activity, diffCtx, cwd, feats) === "parked") return "parked";
 		}
 	};

@@ -52,6 +52,10 @@ The `activate_skill` catalog is the session's real skill list, including skills 
 
 agy names its own files (brain artifacts, linked config directories such as skills) through the private home the bridge stages for it, and that home is removed when OMP exits. When agy passes such a path to a bridged tool after a restart, the bridge points it at the same file under the shared `~/.gemini` instead. This applies only to path arguments (`path`, `file_path`, `cwd`, `uri`, ...), shell commands and the file headers of an `edit` input, and only while the staged home is gone: a live home still resolves through its own links. File contents, code and prompts that quote such a path, the bare link paths themselves (with or without a trailing `/`), paths with a `..` segment and files private to the home (its `config/mcp_config.json`) are left as written. Each rewrite is logged as `staged-path-canonicalized` with the path before and after (`AGY_DEBUG=1`).
 
+### Requests without tools
+
+A request that disables tools (`toolChoice: "none"`, as OMP's `/handoff` sends) cannot run a tool loop, so a bridged tool call agy makes during it gets an error result telling it to answer in text, and the prompt says the same. agy's own native tools are not blocked by this; with the approval gate on they still need approval.
+
 ### Native tool steps
 
 OMP shows an Antigravity reply as one message, and anything an extension adds while that message is streaming waits until it ends. Cards for agy's native tool steps (ACP engine) and bridge poll runs would therefore all appear below the finished reply. Under OMP the bridge writes each step into the reply's thinking instead: a `✓`/`✗` line with the tool name and its file or command, plus the diff for an edit, in the order the steps ran, so the reply's text stays directly above the input. Hide thinking and the steps are hidden too. A poll run shows only in the footer while it lasts; the polled tool's result arrives as a normal OMP tool card.
