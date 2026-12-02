@@ -6,6 +6,10 @@ This file lives in `.omp/` on purpose: upstream ships its own root `AGENTS.md` a
 
 @../AGENTS.md
 
+## Corrections to the imported guide
+
+- **ACP message budget.** The imported notes say `handoff: sync` hard-fails past a 3 MiB outbound frame budget with `OutboundFrameBudgetError`. This fork adds one 96,000-byte (UTF-8) budget for every ACP `session/prompt` message, prompt text and resource blocks together (`ACP_MESSAGE_BUDGET_BYTES` in `src/acp/message-budget.ts`, measured by `scripts/omp/probe-acp-message-cut.mjs`): agy 1.5.22 cuts longer messages, trailing question included. The digest is byte-fitted beside the prompt text (`acpDigest` in `src/provider.ts`, built by `acpDigestFit`), and prompt text that fills the message alone (system prompt and late results counted) ships without one while the watermark advances, with a warning once it is past the budget. Sync history that overflows the message budget, or the 3 MiB frame once images count, throws `MessageBudgetError`; the provider falls back to the digest flow and latches the session (`sync.digestFallback`) until compaction. A fallback whose plan refused the recorded conversation (a rebuild) runs unbound, as a fresh conversation, and a session-load fallback keeps its fresh conversation only once the prompt reached it. A sync prompt with no history owed is the user's own text and ships as written. The 24k-char ACP digest cap stays the per-turn cap inside that budget; a sync fallback onto a fresh conversation is uncapped (`ACP_DIGEST_UNCAPPED`).
+
 ## Branches and upstream sync
 
 - `upstream`: output of `git subtree split --prefix=packages/pi-antigravity-bridge` over upstream `main`. Never edit, commit to, or rebase it by hand; only the sync flow fast-forwards it.

@@ -164,6 +164,12 @@ export function formatWarningToast(event: string, data?: unknown): string | unde
 	if (event === "turn-error") {
 		return `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
 	}
+	if (event === "acp-message-over-budget") {
+		return `This message is ${String(d.bytes ?? "")} bytes; Antigravity reliably reads about ${String(d.budget ?? "")} per turn, so no context summary rides along and agy may cut the rest, ending included`;
+	}
+	if (event === "sync-budget-fallback") {
+		return "Session history and its attachments no longer fit one Antigravity turn; using the digest handoff until the session is compacted";
+	}
 	return `Antigravity warning: ${event}`;
 }
 

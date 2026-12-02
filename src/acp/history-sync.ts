@@ -12,10 +12,11 @@ import { projectHistory, type HistoryProjection } from "../history-projection.js
 import { SessionSyncCoordinator, type HistorySyncPlan, type SessionSyncState, type SyncOptions } from "../history-sync.js";
 import type { AgySession } from "../sessions.js";
 import type { Message } from "@earendil-works/pi-ai";
+import { ACP_MESSAGE_BUDGET_BYTES, acpMessageBytes } from "./message-budget.js";
 
-/** Thrown by inputFor when the framed turn would exceed the outbound budget;
- *  the provider uses it to report a budget refusal without string matching. */
-export class OutboundFrameBudgetError extends Error {}
+/** Thrown by inputFor when the turn would exceed the ACP message budget; the
+ *  provider falls back to the digest flow without string matching. */
+export class MessageBudgetError extends Error {}
 
 export interface AcpHistorySyncOptions extends SyncOptions {}
 
@@ -139,7 +140,11 @@ export class AcpHistorySync {
 
 	/** Assemble the driver turn input: prompt, request + deduped history
 	 *  images, and the framed history resource block when history is owed.
-	 *  Hard-fails over the frame budget — history is never truncated. */
+	 *  Throws MessageBudgetError when owed history overflows the ACP message
+	 *  budget, or the whole input the frame budget: history is never
+	 *  truncated, the provider falls back to the digest flow instead. With no
+	 *  history owed, prompt text past the message budget is the user's own and
+	 *  ships as written. */
 	inputFor(request: { prompt: string; images?: Array<{ data: string; mimeType: string }> }): SyncInput {
 		const images = [...(request.images ?? [])];
 		const seen = new Set(images.map((image) => image.mimeType + ":" + image.data));
@@ -152,10 +157,14 @@ export class AcpHistorySync {
 		const input: SyncInput = { prompt: request.prompt, ...(images.length ? { images } : {}) };
 		if (this.#plan.history.length > 0 && this.#plan.embeddedContext) {
 			input.contextBlock = { uri: HISTORY_URI, text: this.#plan.embeddedContext };
+			const textBytes = acpMessageBytes(input.prompt, input.contextBlock.text);
+			if (textBytes > ACP_MESSAGE_BUDGET_BYTES) {
+				throw new MessageBudgetError(`history-sync input exceeds the ACP message budget (${textBytes} of ${ACP_MESSAGE_BUDGET_BYTES} bytes)`);
+			}
 		}
 		const bytes = Buffer.byteLength(JSON.stringify(input)) + FRAME_MARGIN_BYTES;
 		if (bytes > OUTBOUND_FRAME_BUDGET_BYTES) {
-			throw new OutboundFrameBudgetError(
+			throw new MessageBudgetError(
 				`history-sync input exceeds the outbound frame budget (${bytes} bytes); compact the session to shrink history, or shorten the prompt, then retry`,
 			);
 		}
@@ -201,6 +210,18 @@ export class AcpHistorySync {
 		const reason = outcome.promptAttempted && !outcome.promptTerminal ? "delivery-unknown" : "unconfirmed-turn";
 		this.#coordinator.invalidate(reason);
 		return { settled: "invalidated", reason };
+	}
+
+	/** Settle a turn the provider moved to the digest flow after dispatch
+	 *  (session/load failed and the rebuilt history overflowed the message
+	 *  budget): keep the invalidated, latched state, and the fresh conversation
+	 *  only when the prompt reached it (a terminal result). A turn that failed
+	 *  before its prompt unbinds, and record() then reports no conversation.
+	 *  Never checkpoints, since agy received a digest, not the history. */
+	fellBack(outcome: { conversationId?: string | null; promptTerminal?: boolean }): SyncFinishResult {
+		if (!outcome.promptTerminal) this.#conversationId = null;
+		else if (outcome.conversationId && !this.#conversationId) this.#conversationId = outcome.conversationId;
+		return { settled: "invalidated", reason: this.#coordinator.snapshot.invalidReason ?? "history-over-budget" };
 	}
 
 	#projectionOf(messages: readonly Message[]): HistoryProjection {
