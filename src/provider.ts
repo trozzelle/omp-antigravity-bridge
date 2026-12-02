@@ -52,6 +52,7 @@ import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput
 import { carrierScrubInfo, stageSyspromptAgent } from "./sysprompt-agent.js";
 import { buildImageNote, stagePromptImages } from "./prompt-images.js";
 import {
+	compactOmpUserMessageText,
 	contextSystemPrompt,
 	contextTools,
 	isOmpCompactionSummary,
@@ -129,11 +130,11 @@ function zeroUsage(): Usage {
  *  boundary fallback and the single-message resume paths. */
 function lastMessageParts(m: Message | undefined): { text: string | null; images: Array<{ data: string; mimeType: string }> } {
 	if (!m || !isUserLikeRole(m.role)) return { text: null, images: [] };
-	if (typeof m.content === "string") return { text: m.content.trim() || null, images: [] };
+	if (typeof m.content === "string") return { text: compactOmpUserMessageText(m.content).trim() || null, images: [] };
 	const images: Array<{ data: string; mimeType: string }> = [];
 	const texts: string[] = [];
 	for (const b of m.content) {
-		if (b.type === "text") texts.push(b.text);
+		if (b.type === "text") texts.push(compactOmpUserMessageText(b.text));
 		else if (b.type === "image") images.push({ data: b.data, mimeType: b.mimeType });
 	}
 	return { text: texts.join("\n").trim() || null, images };
@@ -187,12 +188,14 @@ function extractTrailingUserRun(
 	for (let i = start; i <= last; i++) {
 		const m = messages[i];
 		if (typeof m.content === "string") {
-			if (m.content.trim()) texts.push(m.content);
+			const text = compactOmpUserMessageText(m.content);
+			if (text.trim()) texts.push(text);
 			continue;
 		}
 		for (const b of m.content) {
 			if (b.type === "text") {
-				if (b.text.trim()) texts.push(b.text);
+				const text = compactOmpUserMessageText(b.text);
+				if (text.trim()) texts.push(text);
 			} else if (b.type === "image") {
 				images.push({ data: b.data, mimeType: b.mimeType });
 			}
@@ -582,7 +585,7 @@ export function buildContextDigestResult(
 			deltaParts.push(`[assistant turn from ${m.provider}]\n${t}`);
 			partIdx.push(i);
 		} else if (isUserLikeRole(m.role)) {
-			const t = blocksToText(m.content);
+			const t = compactOmpUserMessageText(blocksToText(m.content));
 			if (t.includes(COMPACTION_MARKER) || isOmpCompactionSummary(t)) continue; // delivered as the summary part
 			if (!t.trim()) continue;
 			deltaParts.push(`[earlier user message]\n${t}`);

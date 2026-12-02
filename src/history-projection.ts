@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
+import { compactOmpUserMessageText } from "./omp/context.js";
 
 export interface HistoryImage {
 	data: string;
@@ -165,14 +166,17 @@ export function historyInput(entries: readonly HistoryEntry[]): { text: string; 
 
 /** Stable JSONL data, not a sequence of new executable user/tool requests.
  *  Historical images are attached natively in the same prompt; their digest
- *  and entry id retain the association instead of a caption replacement. */
+ *  and entry id retain the association instead of a caption replacement.
+ *  User-side text is compacted here (OMP mount notices), never in the
+ *  projection: checkpoints hash the transcript as written, so a wording
+ *  change in the compaction never moves the prefix. */
 export function serializeHistory(entries: readonly HistoryEntry[]): string | undefined {
 	if (entries.length === 0) return;
 	const lines = entries.map(({ id, role, content, status, toolCallId, toolName, isError, errorMessage }) =>
 		JSON.stringify({
 			id,
 			role,
-			content,
+			content: role === "assistant" || role === "toolResult" ? content : content.map(compactTextBlock),
 			...(status ? { status } : {}),
 			...(toolCallId !== undefined ? { toolCallId } : {}),
 			...(toolName !== undefined ? { toolName } : {}),
@@ -185,4 +189,10 @@ export function serializeHistory(entries: readonly HistoryEntry[]): string | und
 		"Historical image attachments are ordered by their occurrences below and identified by sha256.",
 		...lines,
 	].join("\n");
+}
+
+function compactTextBlock(block: HistoryContent): HistoryContent {
+	if (block.type !== "text") return block;
+	const text = compactOmpUserMessageText(block.text);
+	return text === block.text ? block : { type: "text", text };
 }

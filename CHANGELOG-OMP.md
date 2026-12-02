@@ -11,6 +11,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 - omp: `handoff: sync` counts OMP notices after the user's message as current input, as the prompt does, so that message no longer ships twice and a large prompt no longer moves the session to the digest flow (sync)
 - omp: OMP's `/handoff` on ACP may fill the whole ACP message with its context digest instead of the 24k-char per-turn cap (oneshot)
 - omp: bridged calls to OMP's `task` tool get the 120 s delegation window before the poll handoff, like pi's subagent tools, instead of the 20 s early ack (catalog)
+- omp: drop OMP's `## MCP Tool Commands` prompt section and fold the added `mcp__*` entries of MCP mount notices into one line; those tools ride the bridge pair, and large MCP servers pushed the first turn past the ACP message budget (context)
 
 ## v1.17.2-omp.3 - 2026-12-01
 

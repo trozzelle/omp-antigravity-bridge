@@ -47,6 +47,7 @@ OMP loads pi extensions through a compatibility layer that rewrites `@earendil-w
 - **Skills.** `pi.getCommands()` filtered to `source: "skill"` lists the session's real skills. Directory scans miss plugin-provided skills.
 - **OMP 19.4 builtins.** Every builtin tool reports `source: "builtin"`, and so do the harness tools `resolve`, `reject`, `propose` and `report_issue`, with path `<builtin:NAME>` (19.1 reported them as `source: "extension"` with path `<extension:NAME>`). `omp --tools <unknown>` prints the full list (`Built-in tools: …. Other registered tools: ….`), settings-gated builtins included; `smoke:omp` classifies every name on it.
 - **`/handoff`.** OMP requests the handoff document as a side turn (session id `<id>:side:<hex>`) that keeps the session's tools on `context.tools` and sets `toolChoice: "none"`, so the reply must be text. `runEphemeralTurn({ tools: false })` also sets `toolChoice: "none"`, with no tools.
+- **MCP listings.** The default system prompt carries a generated `## MCP Tool Commands` section: `Run each as a command with the bash tool.`, then `- ` bullets and an optional `Additional mounted MCP tools omitted:` line. Mount changes arrive in the transcript as a `<system-notice>` whose first line is `Tool command inventory changed.`, with ``- `mcp__…` — …`` bullets for added tools and removed ones under an `Unavailable; invocations fail:` header.
 
 ## Verification
 
