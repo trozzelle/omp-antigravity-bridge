@@ -2,7 +2,7 @@
 
 This fork runs the Antigravity bridge inside [OMP (oh-my-pi)](https://github.com/can1357/oh-my-pi). Features match upstream; the differences below come from how OMP differs from pi. Install and usage: [README](../README.md).
 
-Tested with OMP 19.2.1 and agy 1.5.14.
+Tested with OMP 19.4.1 and agy 1.5.22.
 
 Settings, logs and session bindings live under OMP's directories: `~/.omp/agent/antigravity-bridge/` and `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/logs/`. Model ids leave out the thinking tier (`antigravity/gemini-3-8-flash`, not `antigravity/gemini-3-8-flash-low`); choose the tier with OMP's thinking level (`:low`, `:high`, …).
 
@@ -39,6 +39,10 @@ Everything else in OMP's default prompt is left out because agy cannot follow it
 `systemPrompt: off` applies to the agent's own turns only. OMP's one-shot calls (session titles, compaction and branch summaries) always send their system prompt, because it holds their instructions.
 
 OMP sends your latest message, plus any notices it attached after it, as the prompt. With `digest: on` (the default), the earlier conversation reaches agy as a context summary, which does not repeat that message. After `/compact` or a branch return, OMP's summary goes into the context summary rather than the prompt.
+
+### OMP's own tools
+
+On the ACP engine agy calls OMP's file tools directly, as upstream does with pi's: `read`, `bash`, `edit`, `write`, `grep`, `find` and OMP's `glob`; on stream-json it uses its own file tools instead. OMP's other builtins that only run inside OMP, such as `ask`, `task`, `todo`, `wait`, `lsp`, `eval`, `web_search`, `ast_edit`, `debug`, `context_notes`, `memory_edit`, `goal` and `yield`, are listed in `bridge_tool_info` and run through `bridge_call_tool` on both engines (`/agy bridge all` or `codemode`). `checkpoint`, `rewind` and `new_context` are never offered, because they rewrite OMP's transcript while agy keeps its own copy of the conversation.
 
 ### Skills
 

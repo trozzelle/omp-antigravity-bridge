@@ -41,13 +41,14 @@ OMP loads pi extensions through a compatibility layer that rewrites `@earendil-w
 - **One-shot model calls.** Compaction, branch-summary and title calls reuse the live session id without `cacheRetention: "none"`. `/btw` side turns use session ids containing `:side:`. Neither may bind an agy conversation.
 - **Approval.** Read OMP's approval settings (`tools.approvalMode`, `tools.approval`, `tools.restrictedFolders`) with `lookup()` from `@oh-my-pi/pi-coding-agent/config/registry`, passing `pi.pi.settings` as the scope.
 - **Skills.** `pi.getCommands()` filtered to `source: "skill"` lists the session's real skills. Directory scans miss plugin-provided skills.
+- **OMP 19.4 builtins.** Every builtin tool reports `source: "builtin"`, and so do the harness tools `resolve`, `reject`, `propose` and `report_issue`, with path `<builtin:NAME>` (19.1 reported them as `source: "extension"` with path `<extension:NAME>`). `omp --tools <unknown>` prints the full list (`Built-in tools: …. Other registered tools: ….`), settings-gated builtins included; `smoke:omp` classifies every name on it.
 
 ## Verification
 
 - `npm run typecheck`: TypeScript against upstream pi dev dependencies.
 - `npm test`: upstream Vitest suite plus `tests/omp/*.test.ts` (OMP-shaped contexts, schemas, approval tool, singleton teardown).
 - `npm run test:bun`: the suite under the Bun runtime, which catches Bun-only failures.
-- `npm run smoke:omp`: loads the extension in a real `omp` with no extension discovery and checks that `antigravity/*` models register with zero load errors. Works without `agy`, using the fallback catalog.
+- `npm run smoke:omp`: loads the extension in a real `omp` with no extension discovery and checks that `antigravity/*` models register with zero load errors. Works without `agy`, using the fallback catalog. In a checkout it also runs one offline print-mode turn with `scripts/omp/builtin-tripwire.ts` and fails when that omp lists a builtin `src/omp/tool-catalog.ts` has not classified: the catalog bridges unclassified builtins, so classify each new one there first.
 - `bash scripts/omp/smoke-bundle.sh`: builds the marketplace bundle and runs the load smoke on a `package.json` + `dist/` layout with no `node_modules` (needs `bun`).
 - `bash scripts/omp/smoke-live.sh`: manual live checklist. Needs an authenticated `agy`; run it before promoting a sync. Keep prompts tiny, because they spend Antigravity quota.
 

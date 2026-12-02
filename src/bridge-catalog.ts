@@ -2,7 +2,7 @@ import type { BridgeTools, Engine } from "./config.js";
 import { POLL_TOOL_NAME } from "./provider.js";
 import { ACTIVATE_SKILL_TOOL_NAME } from "./skills.js";
 import { OMP_APPROVAL_TOOL_NAME } from "./omp/approval-tool.js";
-import { isOmpDefaultBuiltin, isOmpHarnessTool, isOmpMcpTool } from "./omp/tool-catalog.js";
+import { isOmpDefaultBuiltin, isOmpHarnessTool, isOmpMcpTool, isOmpPiSideBuiltin } from "./omp/tool-catalog.js";
 import { toPlainJsonSchema } from "./omp/tool-schema.js";
 
 export interface BridgeToolInfo {
@@ -36,7 +36,7 @@ function isBuiltinMcp(tool: BridgeToolInfo): boolean {
  *  the native-execution concern of the engine carve-outs applies to these
  *  only; builtin MCP/discovery tools are not core builtins for filtering. */
 function isCoreBuiltin(tool: BridgeToolInfo): boolean {
-	return tool.sourceInfo?.source === "builtin" && !isBuiltinMcp(tool);
+	return tool.sourceInfo?.source === "builtin" && !isBuiltinMcp(tool) && !isOmpPiSideBuiltin(tool);
 }
 
 const BRIDGE_INTERNAL_TOOLS = new Set([

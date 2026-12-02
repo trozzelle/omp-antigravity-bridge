@@ -100,3 +100,34 @@ fi
 
 echo "PASS: $(wc -l <<<"$actual" | tr -d ' ') antigravity models registered, no extension load errors"
 while IFS= read -r selector; do echo "  $selector"; done <<<"$actual"
+
+# Builtin tripwire (checkout only: it loads scripts/omp/*.ts): the bridge
+# catalog bridges every OMP builtin it has not classified, so a builtin new to
+# this omp release must be reviewed in src/omp/tool-catalog.ts first. A
+# hermetic session creates only the default builtins, so omp's full tool list
+# (printed when --tools names an unknown tool) is checked too. Then one
+# offline print-mode turn runs on the probe extension's scripted model.
+if [[ "$root" == "$repo" ]]; then
+	set +e
+	omp_isolated --no-extensions --tools __tripwire_unknown_tool__ -p "tripwire" >"$scratch/stdout" 2>"$scratch/stderr"
+	set -e
+	listed="$(cat "$scratch/stdout" "$scratch/stderr" | node -e '
+		const text = require("node:fs").readFileSync(0, "utf8");
+		const names = [/Built-in tools: ([^.]*)\./, /Other registered tools: ([^.]*)\./].flatMap((re) => (re.exec(text)?.[1] ?? "").split(",").map((s) => s.trim()).filter(Boolean));
+		console.log(names.join(","));
+	')"
+	[[ -n "$listed" ]] || { show_output; fail "could not read omp's tool list from --tools (output format changed?)"; }
+	set +e
+	OMP_TRIPWIRE_OUT="$scratch/builtins.json" OMP_TRIPWIRE_LISTED="$listed" omp_isolated --no-extensions -e scripts/omp/builtin-tripwire.ts -e scripts/omp/probe-extension.ts \
+		-p --model probe/scripted "tripwire" >"$scratch/stdout" 2>"$scratch/stderr"
+	rc=$?
+	set -e
+	[[ $rc -eq 0 && -s "$scratch/builtins.json" ]] || { show_output; fail "builtin tripwire run failed (exit $rc)"; }
+	read -r live_count listed_count unclassified < <(node -e '
+		const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+		console.log(r.live.length, r.listed.length, r.unclassified.join(" "));
+	' "$scratch/builtins.json")
+	[[ "$live_count" -gt 0 ]] || fail "the tripwire session listed no OMP builtins"
+	[[ -z "$unclassified" ]] || fail "OMP builtins not classified in src/omp/tool-catalog.ts (agy would get them unreviewed): $unclassified"
+	echo "PASS: OMP builtins all classified ($live_count in the session, $listed_count in omp's tool list)"
+fi

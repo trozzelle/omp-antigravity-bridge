@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: bridge OMP's pi-side builtins (`ask`, `task`, `todo`, `lsp`, `eval`, `web_search`, ...) to agy through `bridge_tool_info`/`bridge_call_tool` on both engines; `checkpoint`, `rewind`, `new_context` and OMP's harness tools stay unbridged, and `smoke:omp` fails on an unclassified builtin (catalog)
 
 ## v1.17.2-omp.3 - 2026-12-01
 
