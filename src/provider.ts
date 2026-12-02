@@ -60,7 +60,7 @@ import {
 } from "./omp/context.js";
 import { ompApprovalToolCall } from "./omp/approval-tool.js";
 import { isOmpHost } from "./omp/host.js";
-import { isEphemeralCall, ompHandoffBody, withOneshotSystemPrompt } from "./omp/oneshot.js";
+import { isEphemeralCall, ompHandoffBody, ompHandoffDigestCap, withOneshotSystemPrompt } from "./omp/oneshot.js";
 import { ompReexecArgs } from "./omp/native-reexec.js";
 import { stampContextTokens } from "./omp/usage.js";
 
@@ -2496,7 +2496,9 @@ async function runTurnDriver(
 		const acpPrompt = engine === "acp" && !syncTurn ? composePrompt("") : undefined;
 		const acpPromptBytes = acpPrompt === undefined ? 0 : Buffer.byteLength(acpPrompt, "utf8");
 		const acpMaxChars =
-			acpPrompt === undefined ? null : acpDigest.chars(acpPromptBytes, syncFreshFallback ? ACP_DIGEST_UNCAPPED : ACP_DIGEST_MAX_CHARS);
+			acpPrompt === undefined
+				? null
+				: acpDigest.chars(acpPromptBytes, ompHandoffDigestCap(context, options) ?? (syncFreshFallback ? ACP_DIGEST_UNCAPPED : ACP_DIGEST_MAX_CHARS));
 		const acpPromptFull = acpPrompt !== undefined && acpMaxChars === null;
 		// Only text past the budget risks agy's cut; text that fits but leaves
 		// no room for the digest framing just ships without one.

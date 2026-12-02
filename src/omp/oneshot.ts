@@ -9,6 +9,7 @@
 // which the digest must recognise to isolate and dedupe the summary.
 
 import type { TranscriptContext } from "@earendil-works/pi-ai";
+import { ACP_DIGEST_UNCAPPED } from "../acp/message-budget.js";
 import { contextTools, isOmpCompactionSummary } from "./context.js";
 import { isOmpHost } from "./host.js";
 
@@ -50,6 +51,20 @@ export function isEphemeralCall(
 		isOmpOneshotCall(context, options) ||
 		isSideTurnSession(options?.sessionId)
 	);
+}
+
+/** ACP digest cap for OMP's `/handoff`: uncapped (the room left in the
+ *  message bounds it) instead of the per-turn cap, since the handoff document
+ *  is written from the digest alone. OMP sends that request as an ephemeral
+ *  call that keeps the session's tools and sets `toolChoice: "none"`;
+ *  `runEphemeralTurn({ tools: false })` also sends `toolChoice: "none"`, but
+ *  with no tools. Undefined for every other call, and always under pi. */
+export function ompHandoffDigestCap(
+	context: TranscriptContext,
+	options: { toolChoice?: unknown; cacheRetention?: string; disableContinuation?: boolean; sessionId?: string } | undefined,
+): number | undefined {
+	if (!isOmpHost() || options?.toolChoice !== "none" || contextTools(context).length === 0) return undefined;
+	return isEphemeralCall(context, options) ? ACP_DIGEST_UNCAPPED : undefined;
 }
 
 /** `config` for this call, with the system prompt forced on for OMP one-shot

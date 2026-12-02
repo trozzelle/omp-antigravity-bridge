@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { normalizeContext, type Message, type SimpleStreamOptions, type Tool } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	COMPACTION_RESUME_PROMPT,
 	ToolRoundTrips,
+	acpDigest,
 	buildContextDigest,
 	compactionFingerprint,
 	createStreamSimple,
@@ -13,6 +14,7 @@ import {
 } from "../../src/provider.js";
 import { SessionStore } from "../../src/sessions.js";
 import { __setHostForTests } from "../../src/omp/host.js";
+import { contextTools } from "../../src/omp/context.js";
 import { ACP_MESSAGE_BUDGET_BYTES } from "../../src/acp/message-budget.js";
 import {
 	FakeDriver,
@@ -221,5 +223,52 @@ describe("OMP calls and the ACP message budget warning", () => {
 		const big = ompContext({ systemPrompt: OMP_SYSTEM_PROMPT, tools: OMP_TOOLS, messages: [ompUser("y".repeat(ACP_MESSAGE_BUDGET_BYTES + 10))] });
 		const { logs } = await turn(big, agentOptions(SID));
 		expect(logs).toContain("acp-message-over-budget");
+	});
+});
+
+describe("OMP /handoff digest budget on ACP", () => {
+	// A long session: 40 exchanges of ~3k chars each, far past the 24k cap.
+	const longSession = () =>
+		ompContext({
+			systemPrompt: OMP_SYSTEM_PROMPT,
+			tools: OMP_TOOLS,
+			messages: [
+				...Array.from({ length: 40 }, (_, i) => [ompUser(`step ${i}: ${"u".repeat(500)}`), ompAssistant(`done ${i}: ${"a".repeat(2500)}`)]).flat(),
+				ompUser("Write a handoff document. Start with ## Goal."),
+			],
+		});
+	const sideId = `${SID}:side:15d741fa4ca556e9`;
+	const framing = Buffer.byteLength(acpDigest.block(""), "utf8");
+	const blockBytes = (request: { contextBlock?: { text: string } } | undefined) => Buffer.byteLength(request?.contextBlock?.text ?? "", "utf8");
+
+	it("gives a handoff call the whole-message budget, prompt text included", async () => {
+		const { request } = await turn(longSession(), { ...agentOptions(sideId), toolChoice: "none" }, false);
+		expect(blockBytes(request) - framing).toBeGreaterThan(60_000);
+		expect(blockBytes(request) + Buffer.byteLength(request?.prompt ?? "", "utf8")).toBeLessThanOrEqual(ACP_MESSAGE_BUDGET_BYTES);
+	});
+
+	it("keeps the regular cap for a /btw side turn", async () => {
+		const { request } = await turn(longSession(), agentOptions(sideId), false);
+		expect(blockBytes(request) - framing).toBeLessThanOrEqual(24_000);
+	});
+
+	it("keeps the regular cap for a tool-less toolChoice none call (runEphemeralTurn({ tools: false }))", async () => {
+		const toolless = { ...longSession(), tools: [] };
+		const { request } = await turn(toolless, { sessionId: SID, cwd: process.cwd(), toolChoice: "none" }, false);
+		expect(blockBytes(request) - framing).toBeLessThanOrEqual(24_000);
+	});
+
+	it("keeps the regular cap for the same call under pi", async () => {
+		__setHostForTests("pi");
+		// pi reads tools from the transcript's system message, so the call looks
+		// like a handoff in every way but the host.
+		const piContext = normalizeContext({
+			systemPrompt: "You are helpful.",
+			messages: longSession().messages as Message[],
+			tools: OMP_TOOLS as unknown as Tool[],
+		});
+		expect(contextTools(piContext).length).toBeGreaterThan(0);
+		const { request } = await turn(piContext, { ...agentOptions(sideId), toolChoice: "none", cacheRetention: "none" }, false);
+		expect(blockBytes(request) - framing).toBeLessThanOrEqual(24_000);
 	});
 });
