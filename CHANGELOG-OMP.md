@@ -10,6 +10,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 - omp: keep each ACP message within 96,000 UTF-8 bytes, since agy 1.5.22 cuts longer ones along with the trailing question: the digest shrinks to fit, an oversized prompt ships alone with a warning, and sync history that no longer fits falls back to the digest flow until compaction (provider, sync) [upstreamable]
 - omp: `handoff: sync` counts OMP notices after the user's message as current input, as the prompt does, so that message no longer ships twice and a large prompt no longer moves the session to the digest flow (sync)
 - omp: OMP's `/handoff` on ACP may fill the whole ACP message with its context digest instead of the 24k-char per-turn cap (oneshot)
+- omp: bridged calls to OMP's `task` tool get the 120 s delegation window before the poll handoff, like pi's subagent tools, instead of the 20 s early ack (catalog)
 
 ## v1.17.2-omp.3 - 2026-12-01
 

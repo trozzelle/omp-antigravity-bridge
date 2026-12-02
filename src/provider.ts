@@ -61,6 +61,7 @@ import {
 import { ompApprovalToolCall } from "./omp/approval-tool.js";
 import { isOmpHost } from "./omp/host.js";
 import { isEphemeralCall, ompHandoffBody, ompHandoffDigestCap, withOneshotSystemPrompt } from "./omp/oneshot.js";
+import { isOmpDelegationTool } from "./omp/tool-catalog.js";
 import { ompReexecArgs } from "./omp/native-reexec.js";
 import { stampContextTokens } from "./omp/usage.js";
 
@@ -852,7 +853,7 @@ const DELEGATION_NAME_RE = /subagent|delegate|^agent(_|$)/i;
 /** Per-call escalation threshold. Config can add extra long-running names
  *  (escalateLongTools). */
 export function defaultEscalateAfterMs(name: string, extraLongNames: readonly string[] = []): number {
-	return DELEGATION_NAME_RE.test(name) || extraLongNames.includes(name) ? DELEGATION_ESCALATE_MS : ESCALATE_AFTER_MS;
+	return DELEGATION_NAME_RE.test(name) || isOmpDelegationTool(name) || extraLongNames.includes(name) ? DELEGATION_ESCALATE_MS : ESCALATE_AFTER_MS;
 }
 /** Escalated parks carry a longer TTL: human-gated tools (commit previews,
  *  permission dialogs) legitimately block for many minutes. */

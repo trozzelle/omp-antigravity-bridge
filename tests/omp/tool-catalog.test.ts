@@ -10,6 +10,7 @@ import {
 import { __setHostForTests } from "../../src/omp/host.js";
 import { unclassifiedOmpBuiltins } from "../../src/omp/tool-catalog.js";
 import { toPlainJsonSchema } from "../../src/omp/tool-schema.js";
+import { DELEGATION_ESCALATE_MS, ESCALATE_AFTER_MS, defaultEscalateAfterMs } from "../../src/provider.js";
 
 const FALLBACK = { type: "object", properties: {}, additionalProperties: true };
 
@@ -199,5 +200,15 @@ describe("pi catalog selection is unchanged", () => {
 		const ask: BridgeToolInfo[] = [{ name: "ask", sourceInfo: { source: "builtin", path: "builtin:ask" } }];
 		expect(names(bridgedPiTools(ask, ["ask"], "all", new Set(), "acp"))).toEqual([]);
 		expect(names(bridgedPiTools(ask, ["ask"], "all", new Set(), "stream-json"))).toEqual([]);
+	});
+});
+
+describe("bridged subagent calls", () => {
+	it("give OMP's task tool the delegation window, and leave pi's task names alone", () => {
+		__setHostForTests("omp");
+		expect(defaultEscalateAfterMs("task")).toBe(DELEGATION_ESCALATE_MS);
+		expect(defaultEscalateAfterMs("todo")).toBe(ESCALATE_AFTER_MS);
+		__setHostForTests("pi");
+		expect(defaultEscalateAfterMs("task")).toBe(ESCALATE_AFTER_MS);
 	});
 });

@@ -115,6 +115,12 @@ export function unclassifiedOmpBuiltins(names: readonly string[]): string[] {
 	);
 }
 
+/** OMP's `task` tool runs subagents, which take as long as pi's agent_*
+ *  tools: bridged calls get the delegation window before the poll path. */
+export function isOmpDelegationTool(name: string): boolean {
+	return isOmpHost() && name === "task";
+}
+
 /** `bridgeTools: mcp` under OMP: OMP-native MCP tools (`source: "mcp"`, or an
  *  MCP server name on the tool) and legacy pi-mcp-adapter tools, which OMP
  *  reports as `source: "extension"` with the adapter's file path. */

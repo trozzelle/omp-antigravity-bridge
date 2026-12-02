@@ -44,7 +44,7 @@ On the ACP engine one turn travels as one message, and agy 1.5.22 cuts a message
 
 ### OMP's own tools
 
-On the ACP engine agy calls OMP's file tools directly, as upstream does with pi's: `read`, `bash`, `edit`, `write`, `grep`, `find` and OMP's `glob`; on stream-json it uses its own file tools instead. OMP's other builtins that only run inside OMP, such as `ask`, `task`, `todo`, `wait`, `lsp`, `eval`, `web_search`, `ast_edit`, `debug`, `context_notes`, `memory_edit`, `goal` and `yield`, are listed in `bridge_tool_info` and run through `bridge_call_tool` on both engines (`/agy bridge all` or `codemode`). `checkpoint`, `rewind` and `new_context` are never offered, because they rewrite OMP's transcript while agy keeps its own copy of the conversation.
+On the ACP engine agy calls OMP's file tools directly, as upstream does with pi's: `read`, `bash`, `edit`, `write`, `grep`, `find` and OMP's `glob`; on stream-json it uses its own file tools instead. OMP's other builtins that only run inside OMP, such as `ask`, `task`, `todo`, `wait`, `lsp`, `eval`, `web_search`, `ast_edit`, `debug`, `context_notes`, `memory_edit`, `goal` and `yield`, are listed in `bridge_tool_info` and run through `bridge_call_tool` on both engines (`/agy bridge all` or `codemode`). `checkpoint`, `rewind` and `new_context` are never offered, because they rewrite OMP's transcript while agy keeps its own copy of the conversation. A bridged `task` call gets two minutes before it hands agy a poll handle, like other subagent tools.
 
 ### Skills
 

@@ -72,7 +72,7 @@ Both use the same `agy` install and sign-in. To switch, run `/agy engine acp|str
 
 ### Tool bridge
 
-While an Antigravity model is active, agy can call your OMP tools through a local MCP server inside OMP (bound to `127.0.0.1`, protected by a per-session token). The calls run in OMP's own tool loop, so they get OMP's normal cards, approvals and hooks. A call that takes longer than about 20 seconds returns a handle that agy polls, and it can run for up to 30 minutes. agy also gets an `activate_skill` tool for your skills.
+While an Antigravity model is active, agy can call your OMP tools through a local MCP server inside OMP (bound to `127.0.0.1`, protected by a per-session token). The calls run in OMP's own tool loop, so they get OMP's normal cards, approvals and hooks. A call that takes longer than about 20 seconds (two minutes for subagent tools such as OMP's `task`) returns a handle that agy polls, and it can run for up to 30 minutes. agy also gets an `activate_skill` tool for your skills.
 
 `/agy bridge all|mcp|codemode|none` sets what agy can see: all of them (the default), only MCP tools and skills, only the host's `codemode` tool (which must be active, so agy reaches the other tools from scripts), or none. `/agy tools hide <name>` hides one tool for the session. If agy can see other delegation tools such as `AskClaude`, it can hand work to other models, and you pay for those calls.
 
