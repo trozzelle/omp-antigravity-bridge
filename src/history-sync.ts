@@ -38,6 +38,9 @@ export interface SyncOptions {
 	 *  summaries, synthetic notes): a trailing-run member matching one is
 	 *  history, never current input. Injected to keep this module pure. */
 	isBacklogShape?: (text: string) => boolean;
+	/** Roles that count as current user input, mirroring the provider's
+	 *  trailing-run rule (OMP adds `developer`). Default: `user` only. */
+	isUserLike?: (role: string) => boolean;
 }
 
 export interface HistorySyncPlan {
@@ -144,7 +147,7 @@ function trailingUserRunStart(projection: HistoryProjection, options: SyncOption
 	let start = end;
 	for (let i = end - 1; i >= 0; i--) {
 		const entry = entries[i]!;
-		if (entry.role !== "user") break;
+		if (!(options.isUserLike?.(entry.role) ?? entry.role === "user")) break;
 		if (options.isBacklogShape?.(entryText(entry))) break;
 		start = i;
 	}

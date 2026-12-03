@@ -39,6 +39,7 @@ import { AcpHistorySync, MessageBudgetError } from "../../src/acp/history-sync.j
 import { ACP_MESSAGE_BUDGET_BYTES } from "../../src/acp/message-budget.js";
 import { historyCheckpoint, projectHistory } from "../../src/history-projection.js";
 import { ToolRoundTrips, acpDigest, buildContextDigestResult, createStreamSimple, rotateSessionOnCompaction } from "../../src/provider.js";
+import { __setHostForTests } from "../../src/omp/host.js";
 import { SessionStore, type AgySession } from "../../src/sessions.js";
 import type { StreamDriver, DriverTurnRequest } from "../../src/driver.js";
 import type { DriverActivity, TurnHandle, TurnOutcome } from "../../src/driver-types.js";
@@ -408,6 +409,35 @@ test("an oversized prompt with history owed latches on its own turn", async () =
 			cleanup(h);
 		}
 	});
+});
+
+test("under OMP a developer notice after the prompt keeps the prompt out of the owed history", async () => {
+	// OMP appends developer notices after the user's message; the provider's
+	// trailing run counts them as current input, and sync must agree, or the
+	// prompt ships twice (as owed history and as the prompt) and a ~48 KB
+	// prompt alone latches the session.
+	__setHostForTests("omp");
+	try {
+		await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "off" }, async () => {
+			const h = harness([{ conversationId: "conv-x" }]);
+			try {
+				const big = "y".repeat(60_000);
+				const notice = { role: "developer", content: [{ type: "text", text: "Background job finished." }], timestamp: 2 } as unknown as Message;
+				// An agent-loop turn: OMP one-shot calls come without getToolContext.
+				await runTurn(h, [user(big, 1), notice], "", { getToolContext: () => undefined });
+				assert.equal(logged(h, "sync-plan").length, 1, "the turn ran on sync");
+				assert.equal(logged(h, "sync-budget-fallback").length, 0, "the prompt is not counted twice");
+				const req = h.requests[0]!;
+				assert.equal(req.contextBlock, undefined, "no history is owed");
+				assert.ok(req.prompt.includes(big) && req.prompt.endsWith("Background job finished."), "prompt and notice ship as the current input");
+				assert.ok(!(await readRecord(h)).sync?.digestFallback, "the session stays on sync");
+			} finally {
+				cleanup(h);
+			}
+		});
+	} finally {
+		__setHostForTests(undefined);
+	}
 });
 
 const bigReply = (n: number) => `${n}${"r".repeat(30_000)} end-of-reply-${n}`;

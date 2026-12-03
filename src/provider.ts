@@ -2335,7 +2335,7 @@ async function runTurnDriver(
 			!redeliveryConversation &&
 			!existing?.sync?.digestFallback
 		) {
-			const turn = new AcpHistorySync(context.messages, existing, { isBacklogShape: isBacklogUserShape });
+			const turn = new AcpHistorySync(context.messages, existing, { isBacklogShape: isBacklogUserShape, isUserLike: isUserLikeRole });
 			syncTurn = turn;
 			deps.log?.(
 				"sync-plan",
@@ -2948,6 +2948,7 @@ async function runTurnDriver(
 					const recon = new AcpHistorySync(context.messages, existing, {
 						continuation: isContinuation,
 						isBacklogShape: isBacklogUserShape,
+						isUserLike: isUserLikeRole,
 					});
 					recon.bound(key);
 					recon.dispatching();
