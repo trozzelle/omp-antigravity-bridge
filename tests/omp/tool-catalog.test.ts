@@ -8,7 +8,9 @@ import {
 	type BridgeToolInfo,
 } from "../../src/bridge-catalog.js";
 import { __setHostForTests } from "../../src/omp/host.js";
+import { unclassifiedOmpBuiltins } from "../../src/omp/tool-catalog.js";
 import { toPlainJsonSchema } from "../../src/omp/tool-schema.js";
+import { DELEGATION_ESCALATE_MS, ESCALATE_AFTER_MS, defaultEscalateAfterMs } from "../../src/provider.js";
 
 const FALLBACK = { type: "object", properties: {}, additionalProperties: true };
 
@@ -144,6 +146,34 @@ describe("OMP bridge catalog selection", () => {
 		expect(names(bridgedPiTools(ompTools, active, "all", new Set(["glob"]), "acp"))).not.toContain("glob");
 		expect(names(bridgedPiTools(ompTools, active.filter((n) => n !== "glob"), "all", new Set(), "acp"))).not.toContain("glob");
 	});
+
+	it("proxies OMP builtins without an agy twin on both engines, never transcript-control ones", () => {
+		const builtins: BridgeToolInfo[] = ["read", "glob", "ask", "task", "todo", "lsp", "yield", "context_notes", "checkpoint", "rewind", "new_context", "resolve", "report_issue"]
+			.map((name) => ({ name, sourceInfo: { source: "builtin", path: `<builtin:${name}>` } }));
+		const all = names(builtins);
+		const piSide = ["ask", "task", "todo", "lsp", "yield", "context_notes"];
+		const acp = bridgedPiTools(builtins, all, "all", new Set(), "acp");
+		expect(names(acp)).toEqual(["read", "glob", ...piSide]);
+		expect(names(partitionBridgeTools(acp).proxied)).toEqual(piSide);
+		expect(names(bridgedPiTools(builtins, all, "all", new Set(), "stream-json"))).toEqual(piSide);
+		expect(names(bridgedPiTools(builtins, all, "codemode", new Set(), "acp"))).toEqual(piSide);
+		expect(names(bridgedPiTools(builtins, all, "mcp", new Set(), "acp"))).toEqual([]);
+		expect(names(bridgedPiTools(builtins, ["read", "ask", "todo"], "all", new Set(["todo"]), "acp"))).toEqual(["read", "ask"]);
+		expect(parseBridgeCallRequest({ name: "rewind", arguments_json: "{}" }, acp).ok).toBe(false);
+		// OMP 19.4 reports the harness tools as builtins: still never bridged.
+		expect(parseBridgeCallRequest({ name: "resolve", arguments_json: "{}" }, acp).ok).toBe(false);
+	});
+
+	it("keeps a builtin harness tool out whatever path OMP reports for it", () => {
+		const reshaped: BridgeToolInfo[] = ["resolve", "propose", "report_issue"].map((name) => ({ name, sourceInfo: { source: "builtin", path: `builtin:${name}` } }));
+		expect(bridgedPiTools(reshaped, names(reshaped), "all", new Set(), "acp")).toEqual([]);
+	});
+
+	it("names the OMP builtins the catalog has not classified", () => {
+		expect(unclassifiedOmpBuiltins(["read", "glob", "task", "yield", "checkpoint", "resolve", "init_experiment", "browser"])).toEqual(["browser"]);
+		// omp 19.4.1's full builtin list, settings-gated tools included.
+		expect(unclassifiedOmpBuiltins(["ast_grep", "github", "gitlab", "security_scan", "retain", "recall", "reflect", "learn", "manage_skill", "think", "goal"])).toEqual([]);
+	});
 });
 
 describe("pi catalog selection is unchanged", () => {
@@ -164,5 +194,21 @@ describe("pi catalog selection is unchanged", () => {
 		const { direct, proxied } = partitionBridgeTools(extGlob);
 		expect(names(direct)).toEqual([]);
 		expect(names(proxied)).toEqual(["glob"]);
+	});
+
+	it("keeps pi core builtins outside the default set unbridged", () => {
+		const ask: BridgeToolInfo[] = [{ name: "ask", sourceInfo: { source: "builtin", path: "builtin:ask" } }];
+		expect(names(bridgedPiTools(ask, ["ask"], "all", new Set(), "acp"))).toEqual([]);
+		expect(names(bridgedPiTools(ask, ["ask"], "all", new Set(), "stream-json"))).toEqual([]);
+	});
+});
+
+describe("bridged subagent calls", () => {
+	it("give OMP's task tool the delegation window, and leave pi's task names alone", () => {
+		__setHostForTests("omp");
+		expect(defaultEscalateAfterMs("task")).toBe(DELEGATION_ESCALATE_MS);
+		expect(defaultEscalateAfterMs("todo")).toBe(ESCALATE_AFTER_MS);
+		__setHostForTests("pi");
+		expect(defaultEscalateAfterMs("task")).toBe(ESCALATE_AFTER_MS);
 	});
 });

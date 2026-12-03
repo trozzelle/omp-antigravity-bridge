@@ -38,7 +38,9 @@ import { clampOverflowUsage, toPiUsage } from "./stream-events.js";
 import { mapAgyToolToNative } from "./native-tools.js";
 import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
-import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
+import { AcpHistorySync, MessageBudgetError } from "./acp/history-sync.js";
+import { ACP_DIGEST_UNCAPPED, ACP_MESSAGE_BUDGET_BYTES, acpDigestFit } from "./acp/message-budget.js";
+import type { SessionSyncState } from "./history-sync.js";
 import { SessionStore } from "./sessions.js";
 import { detectQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
 import { redactText } from "./redact.js";
@@ -50,6 +52,7 @@ import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput
 import { carrierScrubInfo, stageSyspromptAgent } from "./sysprompt-agent.js";
 import { buildImageNote, stagePromptImages } from "./prompt-images.js";
 import {
+	compactOmpUserMessageText,
 	contextSystemPrompt,
 	contextTools,
 	isOmpCompactionSummary,
@@ -58,7 +61,8 @@ import {
 } from "./omp/context.js";
 import { ompApprovalToolCall } from "./omp/approval-tool.js";
 import { isOmpHost } from "./omp/host.js";
-import { isEphemeralCall, ompHandoffBody, withOneshotSystemPrompt } from "./omp/oneshot.js";
+import { isEphemeralCall, ompHandoffBody, ompHandoffDigestCap, withOneshotSystemPrompt } from "./omp/oneshot.js";
+import { isOmpDelegationTool } from "./omp/tool-catalog.js";
 import { ompReexecArgs } from "./omp/native-reexec.js";
 import { stampContextTokens } from "./omp/usage.js";
 
@@ -126,11 +130,11 @@ function zeroUsage(): Usage {
  *  boundary fallback and the single-message resume paths. */
 function lastMessageParts(m: Message | undefined): { text: string | null; images: Array<{ data: string; mimeType: string }> } {
 	if (!m || !isUserLikeRole(m.role)) return { text: null, images: [] };
-	if (typeof m.content === "string") return { text: m.content.trim() || null, images: [] };
+	if (typeof m.content === "string") return { text: compactOmpUserMessageText(m.content).trim() || null, images: [] };
 	const images: Array<{ data: string; mimeType: string }> = [];
 	const texts: string[] = [];
 	for (const b of m.content) {
-		if (b.type === "text") texts.push(b.text);
+		if (b.type === "text") texts.push(compactOmpUserMessageText(b.text));
 		else if (b.type === "image") images.push({ data: b.data, mimeType: b.mimeType });
 	}
 	return { text: texts.join("\n").trim() || null, images };
@@ -184,12 +188,14 @@ function extractTrailingUserRun(
 	for (let i = start; i <= last; i++) {
 		const m = messages[i];
 		if (typeof m.content === "string") {
-			if (m.content.trim()) texts.push(m.content);
+			const text = compactOmpUserMessageText(m.content);
+			if (text.trim()) texts.push(text);
 			continue;
 		}
 		for (const b of m.content) {
 			if (b.type === "text") {
-				if (b.text.trim()) texts.push(b.text);
+				const text = compactOmpUserMessageText(b.text);
+				if (text.trim()) texts.push(text);
 			} else if (b.type === "image") {
 				images.push({ data: b.data, mimeType: b.mimeType });
 			}
@@ -235,6 +241,17 @@ export const RESUME_PROMPT =
  *  message after the bound conversation was rotated on session_compact). */
 export const COMPACTION_RESUME_PROMPT =
 	"[The conversation was compacted into a summary and moved to a fresh Antigravity session. Continue the task from the compaction summary and any recent context above without repeating completed actions.]";
+
+/** Prompt note for calls made with `toolChoice: "none"` (OMP's /handoff and
+ *  forced-text turns): the caller runs no tool loop, so a toolUse reply is an
+ *  empty answer to it. */
+export const TOOLS_DISABLED_NOTE =
+	"[Tool calls are disabled for this request. Do not call any tool; answer in text only, from the context you already have.]";
+
+/** Error result a bridge call gets on a `toolChoice: "none"` call instead of
+ *  parking into a toolUse the caller would never execute. */
+export const TOOLS_DISABLED_RESULT =
+	"Refused: tool calls are disabled for this request. Do not call any tool; answer in text only, from the context you already have.";
 
 export const DIGEST_PREAMBLE =
 	"[The following is context from the broader pi session that this Antigravity turn was not directly spawned for: compaction summaries and turns handled by other providers or pi's own tools. Your own prior turns are already in your conversation history. Use this for continuity only.]";
@@ -423,15 +440,25 @@ export const STREAM_JSON_PROMPT_CAP = 25_000;
 export const STREAM_JSON_PROMPT_MARGIN = 4_096;
 
 /** Per-engine digest cap. ACP ships the digest as an embeddedContext
-	resource block: no prompt cap applies, so the probe-raised cap stands.
-	On stream-json the digest rides inline in the prompt, so it must fit under
-	the silent-drop budget alongside the user's own prompt bytes. Returns
-	null when the budget is already exhausted (ship nothing rather than a
-	digest that would push the turn over the drop cap). */
+	resource block beside the prompt text in one message, which
+	acpDigest.chars fits into the ACP message budget; this function's ACP
+	answer is the per-turn cap alone. On stream-json the digest rides inline
+	in the prompt, so it must fit under the silent-drop budget alongside the
+	user's own prompt bytes. Returns null when the budget is already
+	exhausted (ship nothing rather than a digest that would push the turn
+	over the drop cap). */
 export function digestMaxCharsForEngine(engine: string, promptLength: number): number | null {
 	if (engine === "acp") return ACP_DIGEST_MAX_CHARS;
 	const budget = STREAM_JSON_PROMPT_CAP - promptLength - STREAM_JSON_PROMPT_MARGIN;
 	return budget > 0 ? Math.min(DIGEST_MAX_CHARS, budget) : null;
+}
+
+/** The ACP digest block (DIGEST_PREAMBLE framing) fitted into one message. */
+export const acpDigest = acpDigestFit(DIGEST_PREAMBLE, "\n\n", buildContextDigestResult);
+
+/** One ACP message past the budget agy reads whole (agy may cut the rest). */
+function warnAcpMessageOverBudget(log: DriverDeps["log"], bytes: number): void {
+	log?.("acp-message-over-budget", { bytes, budget: ACP_MESSAGE_BUDGET_BYTES }, "warn");
 }
 
 /** role:timestamp fingerprint of the message a watermark points at (the
@@ -558,7 +585,7 @@ export function buildContextDigestResult(
 			deltaParts.push(`[assistant turn from ${m.provider}]\n${t}`);
 			partIdx.push(i);
 		} else if (isUserLikeRole(m.role)) {
-			const t = blocksToText(m.content);
+			const t = compactOmpUserMessageText(blocksToText(m.content));
 			if (t.includes(COMPACTION_MARKER) || isOmpCompactionSummary(t)) continue; // delivered as the summary part
 			if (!t.trim()) continue;
 			deltaParts.push(`[earlier user message]\n${t}`);
@@ -829,7 +856,7 @@ const DELEGATION_NAME_RE = /subagent|delegate|^agent(_|$)/i;
 /** Per-call escalation threshold. Config can add extra long-running names
  *  (escalateLongTools). */
 export function defaultEscalateAfterMs(name: string, extraLongNames: readonly string[] = []): number {
-	return DELEGATION_NAME_RE.test(name) || extraLongNames.includes(name) ? DELEGATION_ESCALATE_MS : ESCALATE_AFTER_MS;
+	return DELEGATION_NAME_RE.test(name) || isOmpDelegationTool(name) || extraLongNames.includes(name) ? DELEGATION_ESCALATE_MS : ESCALATE_AFTER_MS;
 }
 /** Escalated parks carry a longer TTL: human-gated tools (commit previews,
  *  permission dialogs) legitimately block for many minutes. */
@@ -1903,10 +1930,17 @@ async function runTurnDriver(
 	// binding, never claim dead/stranded tool results, and never arm
 	// background watchers for throwaway turns.
 	const ephemeral = isEphemeralCall(context, options);
-	const existing = ephemeral ? null : store.get(key);
+	// A sync fallback that cannot resume the recorded conversation clears this
+	// (see the dispatch fallback): the digest flow then runs as if unbound.
+	let existing = ephemeral ? null : store.get(key);
 	const compactionHandoff =
 		!ephemeral && !existing?.conversationId && Boolean(deps.pendingCompactionHandoff?.has(key));
 	const messageCount = context.messages.length;
+	// The caller runs no tool loop for this call (OMP's /handoff passes
+	// toolChoice "none"): a parked bridge call would end the reply with a
+	// toolUse nobody executes and no text, so bridge calls are refused in-turn
+	// and the model is told to answer in text.
+	const toolsDisabled = options?.toolChoice === "none";
 	const config = withOneshotSystemPrompt(loadConfig(), context, options);
 	// Settle bookkeeping shared by both store.set paths: the boundary
 	// fingerprint validates next turn's delta window, and the compaction
@@ -2088,6 +2122,19 @@ async function runTurnDriver(
 	// settle (and the park persist) sit outside the fresh-pass block, so the
 	// binding is function-level (the round-1 settle scope trap).
 	let syncTurn: AcpHistorySync | undefined;
+	// Set when this pass latched the session to the digest flow because the
+	// sync history no longer fits one ACP message; the digest settle persists
+	// it (store.set replaces the record).
+	let latchedSync: SessionSyncState | undefined;
+	// Set when this pass's ACP session/load failed and the rebuilt history no
+	// longer fit one message: the fresh conversation got the as-if-fresh
+	// digest, so the settle writes the latched zeroed record without a sync
+	// terminal (see the sync settle).
+	let syncLoadFellBack = false;
+	// Set when this pass's sync input overflowed at dispatch over a plan that
+	// refused to resume the recorded conversation: the digest flow opens a
+	// fresh one, and its digest is all that conversation knows.
+	let syncFreshFallback = false;
 	// Name of the carrier agent staged for THIS turn's fresh conversation, if
 	// any. Recorded into stagedAgentByConversation once the outcome binds the
 	// conversation id, so later gate-closed turns pass the same agent.
@@ -2226,6 +2273,46 @@ async function runTurnDriver(
 				}
 			}
 		}
+		if (toolsDisabled && deliveredPrompt) deliveredPrompt += `\n\n${TOOLS_DISABLED_NOTE}`;
+		// A truncated run ships alone (see wantDigest below); resolved here
+		// because the sync session-load hook runs before the digest flow.
+		const digestWanted = (config.digest || compactionHandoff || compactionResume) && !runTruncated;
+		// The system prompt and the digest-less prompt text serve up to three
+		// variants (sync, as-if-fresh, the turn's own): build each once.
+		let contextSys: { text: string | undefined } | undefined;
+		const systemPromptText = (): string | undefined =>
+			(contextSys ??= { text: contextSystemPrompt(context, { skillsTool: deps.skillsToolOffered?.() === true }) }).text;
+		const promptTexts = new Map<string | undefined, string>();
+		const promptText = (sys: string | undefined): string => {
+			let text = promptTexts.get(sys);
+			if (text === undefined) {
+				text = buildFullPrompt(sys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: sys === "" });
+				promptTexts.set(sys, text);
+			}
+			return text;
+		};
+		// As-if-fresh input for a conversation agy recreated under a bound turn
+		// (ACP session/load failed): the system prompt the closed gate left out,
+		// and a full bound:false digest sized to fit beside it in one message.
+		// Shared by the digest fallback variant and the sync rebuild that no
+		// longer fits the budget.
+		const freshPromptFor = (imgs: Array<{ data: string; mimeType: string }>): { sys: string | undefined; prompt: string } => {
+			const sys = config.systemPrompt ? systemPromptText() : undefined;
+			return { sys, prompt: promptText(sys) + stageImageNote(imgs) };
+		};
+		const freshDigestBlock = (prompt: string, cap = ACP_DIGEST_MAX_CHARS): { uri: string; text: string } | undefined => {
+			const promptBytes = Buffer.byteLength(prompt, "utf8");
+			const maxChars = digestWanted ? acpDigest.chars(promptBytes, cap) : null;
+			if (maxChars === null) return undefined;
+			const digest = acpDigest.builder(promptBytes)(context.messages, 0, {
+				bound: false,
+				maxChars,
+				end: run.runStart,
+				includeLast: compactionResume,
+			}).text;
+			if (!digest || !acpDigest.fits(digest, promptBytes)) return undefined;
+			return { uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`, text: acpDigest.block(digest) };
+		};
 		// --- sync handoff mode (opt-in via AGY_HANDOFF=sync, ACP-only) ---
 		// The checkpoint/plan owns continuity instead of the digest: history
 		// ships as a framed resource block, the record persists the zeroed
@@ -2252,7 +2339,7 @@ async function runTurnDriver(
 			!redeliveryConversation &&
 			!existing?.sync?.digestFallback
 		) {
-			const turn = new AcpHistorySync(context.messages, existing, { isBacklogShape: isBacklogUserShape });
+			const turn = new AcpHistorySync(context.messages, existing, { isBacklogShape: isBacklogUserShape, isUserLike: isUserLikeRole });
 			syncTurn = turn;
 			deps.log?.(
 				"sync-plan",
@@ -2275,18 +2362,26 @@ async function runTurnDriver(
 				handoffRuntime?.rebuildStreak.delete(key);
 			}
 			const gateOpen = Boolean(config.systemPrompt) && turn.freshConversation;
-			const sys = gateOpen ? contextSystemPrompt(context, { skillsTool: deps.skillsToolOffered?.() === true }) : undefined;
+			const sys = gateOpen ? systemPromptText() : undefined;
 			const syncImages = [...images, ...late.flatMap((l) => l.images ?? [])];
+			const syncPrompt = promptText(sys) + stageImageNote(syncImages);
 			try {
-				// inputFor hard-fails past the outbound frame budget and the
-				// coordinator calls throw on invariants: both must fail the turn
-				// visibly, not surface as an unhandled rejection.
-				const input = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: sys === "" }) + stageImageNote(syncImages),
-					images: syncImages,
-				});
+				// inputFor throws when owed history overflows the budget (handled
+				// below) and the coordinator calls throw on invariants: both must
+				// settle the turn, not surface as an unhandled rejection.
+				const input = turn.inputFor({ prompt: syncPrompt, images: syncImages });
+				// No history owed: the prompt is the user's own and ships as
+				// written, so warn as the digest flow does.
+				if (!input.contextBlock) {
+					const syncPromptBytes = Buffer.byteLength(input.prompt, "utf8");
+					if (syncPromptBytes > ACP_MESSAGE_BUDGET_BYTES) warnAcpMessageOverBudget(deps.log, syncPromptBytes);
+				}
 				turn.bound(key);
 				turn.dispatching();
+				// Set before dispatch: the session-load hook below fires from the
+				// driver after run() returns, and a fallback there switches the
+				// mode to digest for this turn's continuation.
+				handoffRuntime?.mode.set(key, "sync");
 				handle = await deps.driver.run({
 					cwd,
 					model: agyModel,
@@ -2302,7 +2397,10 @@ async function runTurnDriver(
 					contextBlock: input.contextBlock,
 					onSessionBound: ({ sessionId }) => {
 						turn.adoptBinding(sessionId);
-						if (!rotationGuardArmed()) {
+						// A session-load fallback binds only once delivery is confirmed
+						// (a park, or the settle): a turn that fails before its prompt
+						// must not leave the never-prompted conversation latched.
+						if (!rotationGuardArmed() && !syncLoadFellBack) {
 							const rec = turn.record();
 							if (rec.conversationId) store.set(key, { ...rec, conversationId: rec.conversationId });
 						}
@@ -2310,37 +2408,112 @@ async function runTurnDriver(
 					onSessionLoadFailed: () => {
 						// session/load died: re-plan as a rebuild and ship the whole
 						// history to a fresh conversation; the gate re-opens there.
-						const freshSys = config.systemPrompt ? contextSystemPrompt(context, { skillsTool: deps.skillsToolOffered?.() === true }) : undefined;
-						const fresh = turn.loadFailed({
-							prompt:
-								buildFullPrompt(freshSys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: freshSys === "" }) +
-								stageImageNote(syncImages),
-							images: syncImages,
-						});
-						// Re-arm the settle: loadFailed invalidated and re-planned
-						// (phase syncing), and the swap prompt below is the turn's
-						// real dispatch — without this the settle finds a
-						// non-settleable coordinator and forces a second rebuild.
-						turn.bound(key);
-						turn.dispatching();
-						return { prompt: fresh.prompt, contextBlock: fresh.contextBlock, images: fresh.images };
+						const freshPrompt = freshPromptFor(syncImages).prompt;
+						try {
+							const fresh = turn.loadFailed({ prompt: freshPrompt, images: syncImages });
+							// Re-arm the settle: loadFailed invalidated and re-planned
+							// (phase syncing), and the swap prompt below is the turn's
+							// real dispatch — without this the settle finds a
+							// non-settleable coordinator and forces a second rebuild.
+							turn.bound(key);
+							turn.dispatching();
+							return { prompt: fresh.prompt, contextBlock: fresh.contextBlock, images: fresh.images };
+						} catch (err) {
+							if (!(err instanceof MessageBudgetError)) throw err;
+							// The rebuild's whole history no longer fits one message: the
+							// fresh conversation gets the as-if-fresh digest instead, and
+							// the invalidated record latches the session to the digest
+							// flow, so no checkpoint ever claims the history arrived.
+							turn.markDigestFallback();
+							turn.invalidate("history-over-budget");
+							// The turn now runs digest-shaped: a continuation after a park
+							// must settle that way, since a sync terminal would
+							// checkpoint the whole history agy never received.
+							handoffRuntime?.mode.set(key, "digest");
+							syncLoadFellBack = true;
+							deps.log?.("sync-budget-fallback", { key, path: "session-load", latched: true, error: err.message }, "warn");
+							// The digest is all the fresh conversation will know: no per-turn cap.
+							return { prompt: freshPrompt, contextBlock: freshDigestBlock(freshPrompt, ACP_DIGEST_UNCAPPED), images: syncImages };
+						}
 					},
 					signal: options?.signal,
 				});
-				handoffRuntime?.mode.set(key, "sync");
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
-				deps.log?.("turn-error", { reason: "dispatch-failed", error: msg }, "error");
-				finalize(stream, blocks, "error", err instanceof OutboundFrameBudgetError ? msg : `agy failed to start: ${msg}`);
-				return;
+				if (!(err instanceof MessageBudgetError)) {
+					deps.log?.("turn-error", { reason: "dispatch-failed", error: msg }, "error");
+					finalize(stream, blocks, "error", `agy failed to start: ${msg}`);
+					return;
+				}
+				// The input overflows before dispatch (owed history past the
+				// message budget, or the whole frame): this turn runs the digest
+				// flow below, which fits the budget, and the session latches to it
+				// until compaction rotates the record. Every later rebuild owes the
+				// same history (this turn's prompt and images included, so a frame
+				// overflow from this turn's own images latches too), so it would
+				// only rediscover the overflow.
+				syncTurn = undefined;
+				turn.markDigestFallback();
+				latchedSync = turn.snapshot;
+				if (turn.freshConversation) {
+					// The plan refused to resume the recorded conversation (failed or
+					// unconfirmed turn, changed prefix, no checkpoint), so the digest
+					// flow must not bind it either: it opens a fresh conversation, as
+					// if no record existed, with the system prompt and an unbound
+					// digest. The settle writes the latched record once agy binds it.
+					existing = null;
+					settleSummaryId = undefined;
+					syncFreshFallback = true;
+				} else if (existing) store.set(key, { ...existing, sync: latchedSync });
+				deps.log?.("sync-budget-fallback", { key, path: "dispatch", latched: true, error: msg }, "warn");
 			}
 		}
+		// G10 inputs (staging below), resolved before the digest: on ACP the
+		// inline block shares one message budget with it.
+		const gateOpen = config.systemPrompt && !existing?.conversationId;
+		// undefined = no system prompt; "" = OMP prompt reduced to nothing, which
+		// still ships the tool-priority note (pi never produces "").
+		const rawSysPrompt = gateOpen ? systemPromptText() : undefined;
+		let sysPrompt = rawSysPrompt;
+		let agent = config.agent;
+		// Late delivery keeps the context-free framing only when agy already
+		// holds the conversation; a fresh conversation gets the full composition
+		// (system prompt + digest) with the late results appended (#33).
+		const freshLate = late.length > 0 && !existing?.conversationId;
+		// The turn's prompt text: digest inline on stream-json, passed "" on
+		// ACP, which ships the digest as a resource block.
+		const composePrompt = (inlineDigest: string): string =>
+			late.length > 0 && !freshLate
+				? buildLateResultPrompt(late, deliveredPrompt || undefined)
+				: (inlineDigest
+						? buildFullPrompt(sysPrompt, inlineDigest, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: sysPrompt === "" })
+						: promptText(sysPrompt)) +
+					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : "");
 		const promptBytes = Buffer.byteLength(deliveredPrompt, "utf8");
+		// ACP: the digest block and the prompt text ride one session/prompt
+		// message, and agy cuts a message past the budget, trailing question
+		// included. The digest is the only part the bridge may shrink, so it
+		// gets the room the prompt text (system prompt and late results
+		// included) leaves. Prompt text that fills the message alone still
+		// ships, with a warning (not for one-shot calls, whose material is the
+		// transcript the bridge serialized).
+		const acpPrompt = engine === "acp" && !syncTurn ? composePrompt("") : undefined;
+		const acpPromptBytes = acpPrompt === undefined ? 0 : Buffer.byteLength(acpPrompt, "utf8");
+		const acpMaxChars =
+			acpPrompt === undefined
+				? null
+				: acpDigest.chars(acpPromptBytes, ompHandoffDigestCap(context, options) ?? (syncFreshFallback ? ACP_DIGEST_UNCAPPED : ACP_DIGEST_MAX_CHARS));
+		const acpPromptFull = acpPrompt !== undefined && acpMaxChars === null;
+		// Only text past the budget risks agy's cut; text that fits but leaves
+		// no room for the digest framing just ships without one.
+		if (acpPromptFull && !ephemeral && acpPromptBytes > ACP_MESSAGE_BUDGET_BYTES) warnAcpMessageOverBudget(deps.log, acpPromptBytes);
 		// A truncated run ships alone: the digest budget is spent, and a
 		// marker-only digest beside a sliced prompt is noise that also breaks
-		// agy's server-side prompt cache.
-		const wantDigest = (config.digest || compactionHandoff || compactionResume) && !runTruncated;
-		const maxChars = digestMaxCharsForEngine(engine, promptBytes);
+		// agy's server-side prompt cache. So does ACP prompt text that fills
+		// the message by itself: the window is skipped on purpose.
+		const wantDigest = digestWanted && !acpPromptFull;
+		const maxChars = acpPrompt !== undefined ? acpMaxChars : digestMaxCharsForEngine(engine, promptBytes);
+		const buildDigest = acpPrompt !== undefined ? acpDigest.builder(acpPromptBytes) : buildContextDigestResult;
 		// A late delivery into a conversation agy already holds stays digest-less
 		// (the digest would re-send context agy has); into a fresh conversation
 		// (post-preempt rotation, #33) the late prompt is the FIRST thing agy
@@ -2349,7 +2522,7 @@ async function runTurnDriver(
 		const digestRes =
 			!syncTurn &&
 			wantDigest && maxChars !== null && !digestSkipsLate && !resume
-				? buildContextDigestResult(context.messages, watermark, {
+				? buildDigest(context.messages, existing ? watermark : 0, {
 						bound: Boolean(existing?.conversationId),
 						seenSummaryId: existing?.digestSummaryId,
 						maxChars,
@@ -2360,11 +2533,12 @@ async function runTurnDriver(
 		const digest = digestRes?.text ?? "";
 		// Byte-level fail closed (issue #2): the char budget over-reserves for
 		// ASCII but a multibyte digest can still exceed the remaining byte
-		// room. ACP carries no prompt cap, so the check is stream-json only.
+		// room under the stream-json drop cap or the ACP message budget.
 		const digestFinal =
 			digest &&
-			engine !== "acp" &&
-			promptBytes + STREAM_JSON_PROMPT_MARGIN + Buffer.byteLength(digest, "utf8") > STREAM_JSON_PROMPT_CAP
+			(acpPrompt !== undefined
+				? !acpDigest.fits(digest, acpPromptBytes)
+				: promptBytes + STREAM_JSON_PROMPT_MARGIN + Buffer.byteLength(digest, "utf8") > STREAM_JSON_PROMPT_CAP)
 				? ""
 				: digest;
 		// Watermark delivery invariant (issue #25 follow-up): the record may
@@ -2372,14 +2546,14 @@ async function runTurnDriver(
 		// check, nothing shipped, so the settle write HOLDS the pre-turn
 		// watermark - the whole window re-offers next turn, duplicating
 		// nothing because nothing arrived. (maxChars null is defensive: a
-		// spent budget co-occurs with runTruncated, which skips the digest
-		// deliberately.) Partial renders (budget cut the oldest turns) still
+		// spent budget co-occurs with runTruncated or acpPromptFull, which skip
+		// the digest deliberately.) Partial renders (budget cut the oldest turns) still
 		// advance: the hole can never re-fit under the newest-first budget,
 		// and re-offering it every turn would re-embed cap-sized duplicate
 		// blocks into agy's DB; the hole is logged instead.
 		const digestDropped = wantDigest && (maxChars === null || (digest !== "" && !digestFinal));
 		if (digestDropped) {
-			nextCount = existing?.lastMessageCount ?? watermark;
+			nextCount = existing?.lastMessageCount ?? 0;
 			nextBoundary = existing?.digestBoundary;
 		}
 		if (!syncTurn)
@@ -2421,14 +2595,6 @@ async function runTurnDriver(
 		// (issue #2, probed 2026-09-30), and the block routinely crossed it.
 		// ACP keeps the inline block (JSON-RPC transport; --agent is a CLI
 		// feature). A user-configured agent always wins: never clobber it.
-		const gateOpen = config.systemPrompt && !existing?.conversationId;
-		// undefined = no system prompt; "" = OMP prompt reduced to nothing, which
-		// still ships the tool-priority note (pi never produces "").
-		const rawSysPrompt = gateOpen
-			? contextSystemPrompt(context, { skillsTool: deps.skillsToolOffered?.() === true })
-			: undefined;
-		let sysPrompt = rawSysPrompt;
-		let agent = config.agent;
 		if (deps.engine !== "acp") {
 			if (rawSysPrompt !== undefined && !config.agent) {
 				const stagedBody = [
@@ -2478,38 +2644,14 @@ async function runTurnDriver(
 		const acpFallback =
 			!syncTurn && deps.engine === "acp" && requestConversation && !resume && late.length === 0
 				? (() => {
-						const fbSys = config.systemPrompt ? contextSystemPrompt(context, { skillsTool: deps.skillsToolOffered?.() === true }) : undefined;
-						const freshDigest = wantDigest
-							? buildContextDigestResult(context.messages, 0, {
-									bound: false,
-									maxChars: ACP_DIGEST_MAX_CHARS,
-									end: run.runStart,
-									includeLast: compactionResume,
-								})
-							: null;
+						const fresh = freshPromptFor(runImages);
+						const contextBlock = freshDigestBlock(fresh.prompt);
 						// Both features off: the variant would equal the plain prompt.
-						if (fbSys === undefined && !freshDigest?.text) return undefined;
-						return {
-							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: fbSys === "" }) + stageImageNote(runImages),
-							contextBlock: freshDigest?.text
-								? {
-										uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
-										text: `${DIGEST_PREAMBLE}\n\n${freshDigest.text}`,
-									}
-								: undefined,
-						};
+						if (fresh.sys === undefined && !contextBlock) return undefined;
+						return { prompt: fresh.prompt, contextBlock };
 					})()
 				: undefined;
-		// Late delivery keeps the context-free framing only when agy already
-		// holds the conversation; a fresh conversation gets the full composition
-		// (system prompt + digest) with the late results appended (#33).
-		const freshLate = late.length > 0 && !existing?.conversationId;
-		const fullPrompt =
-			(late.length > 0 && !freshLate
-				? buildLateResultPrompt(late, deliveredPrompt || undefined)
-				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, sendEmptySystemPrompt: sysPrompt === "" }) +
-					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : "")) +
-			stageImageNote(runImages);
+		const fullPrompt = (acpPrompt ?? composePrompt(embeddedDigest ? "" : digestFinal)) + stageImageNote(runImages);
 		if (!syncTurn) {
 			try {
 				handle = await deps.driver.run({
@@ -2528,7 +2670,7 @@ async function runTurnDriver(
 					contextBlock: embeddedDigest
 						? {
 								uri: `urn:pi-bridge:context-digest/${messageCount}`,
-								text: `${DIGEST_PREAMBLE}\n\n${embeddedDigest}`,
+								text: acpDigest.block(embeddedDigest),
 							}
 						: undefined,
 					signal: options?.signal,
@@ -2573,7 +2715,8 @@ async function runTurnDriver(
 	// Issue #16 guard: quota reclassification applies to text-only turns only.
 	let sawToolOrThought = false;
 	const feats: ActivityFeatures = {
-		replay: deps.replay,
+		// Native re-exec and wrapper replays end the call with toolUse too.
+		replay: toolsDisabled ? undefined : deps.replay,
 		nativeActive: deps.nativeActive,
 		roundTrips: deps.roundTrips,
 		engine: deps.engine,
@@ -2590,6 +2733,13 @@ async function runTurnDriver(
 			const activity = await h.next();
 			if (!activity) break;
 			if (activity.type !== "text" && activity.type !== "usage") sawToolOrThought = true;
+			if (toolsDisabled && activity.type === "bridge_call") {
+				// Answers the parked MCP call (an approval ticket reads as a deny),
+				// so agy's turn keeps going and the model replies in text.
+				deps.roundTrips.resolve(activity.callId, TOOLS_DISABLED_RESULT, true);
+				deps.log?.("bridge-call-refused", { tool: activity.name, reason: "toolChoice none" }, "info");
+				continue;
+			}
 			if (consumeActivity(stream, blocks, activity, diffCtx, cwd, feats) === "parked") return "parked";
 		}
 	};
@@ -2620,6 +2770,9 @@ async function runTurnDriver(
 						lastMessageCount: nextCount,
 						digestBoundary: nextBoundary,
 						digestSummaryId: settleSummaryId,
+						// A first fallback turn that parks has no record to carry
+						// the message-budget latch yet.
+						...(latchedSync ? { sync: latchedSync } : {}),
 					});
 					deps.pendingCompactionHandoff?.delete(key);
 					if (stagedAgentName) stagedAgentByConversation.set(parkedConv, stagedAgentName);
@@ -2719,6 +2872,10 @@ async function runTurnDriver(
 					{ reason: "steer-prompt-truncated", bytes: Buffer.byteLength(latePrompt, "utf8"), budget: lateBudget },
 					"warn",
 				);
+			} else if ((deps.engine ?? config.engine) === "acp" && Buffer.byteLength(latePrompt, "utf8") > ACP_MESSAGE_BUDGET_BYTES) {
+				// The late run skips the digest flow's budget check; agy still
+				// cuts the message past it, ending included.
+				warnAcpMessageOverBudget(deps.log, Buffer.byteLength(latePrompt, "utf8"));
 			}
 			const moreImages = [...more.flatMap((s) => s.images ?? []), ...steered.flatMap((s) => s.images)];
 			deps.log?.(
@@ -2797,12 +2954,17 @@ async function runTurnDriver(
 					const recon = new AcpHistorySync(context.messages, existing, {
 						continuation: isContinuation,
 						isBacklogShape: isBacklogUserShape,
+						isUserLike: isUserLikeRole,
 					});
 					recon.bound(key);
 					recon.dispatching();
 					return recon;
 				})();
-			const result = settleSync.finish(
+			// A session-load rebuild that fell back to the as-if-fresh digest
+			// keeps its invalidated, latched state: no sync terminal may claim
+			// the history agy never received. It keeps the fresh conversation
+			// only when the prompt reached it.
+			const result = syncLoadFellBack ? settleSync.fellBack(outcome) : settleSync.finish(
 				{
 					// A late-start failure leaves the steer undelivered: a terminal
 					// checkpoint would claim it. Invalidate so the next turn re-plans
@@ -2833,6 +2995,12 @@ async function runTurnDriver(
 				// A rebuild shipped the compaction summary as history; the one-shot
 				// latch has no second consumer.
 				if (settleSync.freshConversation) deps.pendingCompactionHandoff?.delete(key);
+			} else if (syncLoadFellBack && !rotationGuardArmed()) {
+				// The fresh conversation never got its prompt: drop the record, so
+				// the next turn opens a fresh conversation (its overflow latches
+				// again at dispatch) instead of a bound digest into one that knows
+				// nothing.
+				store.delete(key);
 			}
 		} catch (err) {
 			// A settle invariant failure must not surface as an unhandled
@@ -2867,10 +3035,10 @@ async function runTurnDriver(
 					lastMessageCount: nextCount,
 					digestBoundary: nextBoundary,
 					digestSummaryId: settleSummaryId,
-					// The churn latch must survive digest turns (store.set
-					// replaces the record), or the gate re-opens next turn and
-					// the session alternates rebuild/digest forever.
-					...(existing?.sync?.digestFallback ? { sync: existing.sync } : {}),
+					// The churn and message-budget latches must survive digest
+					// turns (store.set replaces the record), or the gate re-opens
+					// next turn and the session alternates rebuild/digest forever.
+					...(existing?.sync?.digestFallback ? { sync: existing.sync } : latchedSync ? { sync: latchedSync } : {}),
 				});
 				deps.pendingCompactionHandoff?.delete(key);
 				if (stagedAgentName) stagedAgentByConversation.set(outcome.conversationId, stagedAgentName);

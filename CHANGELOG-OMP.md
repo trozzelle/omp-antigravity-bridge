@@ -4,7 +4,15 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: bridge OMP's pi-side builtins (`ask`, `task`, `todo`, `lsp`, `eval`, `web_search`, ...) to agy through `bridge_tool_info`/`bridge_call_tool` on both engines; `checkpoint`, `rewind`, `new_context` and OMP's harness tools stay unbridged, and `smoke:omp` fails on an unclassified builtin (catalog)
+- omp: path arguments into a removed staged agy home resolve to the shared Gemini home it linked, so files agy names after a pi restart open; payloads, live homes, private files, bare link paths and `..` paths stay as written (bridge) [upstreamable]
+- omp: honour `toolChoice: "none"`: bridged tool calls are refused in-turn and the model is told to answer in text, so OMP's `/handoff` on ACP no longer fails with "produced no content" (provider) [upstreamable]
+- omp: keep each ACP message within 96,000 UTF-8 bytes, since agy 1.5.22 cuts longer ones along with the trailing question: the digest shrinks to fit, an oversized prompt ships alone with a warning, and sync history that no longer fits falls back to the digest flow until compaction (provider, sync) [upstreamable]
+- omp: `handoff: sync` counts OMP notices after the user's message as current input, as the prompt does, so that message no longer ships twice and a large prompt no longer moves the session to the digest flow (sync)
+- omp: OMP's `/handoff` on ACP may fill the whole ACP message with its context digest instead of the 24k-char per-turn cap (oneshot)
+- omp: bridged calls to OMP's `task` tool get the 120 s delegation window before the poll handoff, like pi's subagent tools, instead of the 20 s early ack (catalog)
+- omp: drop OMP's `## MCP Tool Commands` prompt section and fold the added `mcp__*` entries of MCP mount notices into one line; those tools ride the bridge pair, and large MCP servers pushed the first turn past the ACP message budget (context)
+- omp: a session record written while a store write is in flight is no longer overwritten by the old disk value (sessions) [upstreamable]
 
 ## v1.17.2-omp.3 - 2026-12-01
 

@@ -85,6 +85,79 @@ function projectPromptParts(part: string): { blocks: string[]; append: string } 
 	return { blocks, append };
 }
 
+/** Strip OMP's generated `## MCP Tool Commands` section (up to ~20 KB of bash
+ *  command summaries duplicating `bridge_tool_info` / `bridge_call_tool`),
+ *  keeping `## MCP Server Instructions`, comments, and user-authored text. */
+function stripMcpToolCommandsSection(text: string): string {
+	if (!text.includes("## MCP Tool Commands")) return text;
+	const lines = text.split(/\r?\n/);
+	const out: string[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (lines[i] === "## MCP Tool Commands") {
+			let j = i + 1;
+			while (j < lines.length && lines[j].trim() === "") j++;
+			if (j < lines.length && lines[j].startsWith("Run each as a command with the bash tool.")) {
+				j++;
+				while (j < lines.length) {
+					const line = lines[j];
+					if (line.trim() === "" || line.startsWith("- ") || line.startsWith("Additional mounted MCP tools omitted:")) {
+						j++;
+						continue;
+					}
+					break;
+				}
+				if (out.length > 0 && out[out.length - 1] !== "" && j < lines.length) out.push("");
+				i = j - 1;
+				continue;
+			}
+		}
+		out.push(lines[i]);
+	}
+	return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+const MCP_MOUNT_NOTICE_BULLET = /^- `mcp__[^`]+`(?:[\s—–-]|$)/;
+
+/** OMP's mount notice opens its removed-tools list with this header. */
+const MCP_MOUNT_NOTICE_UNAVAILABLE = /^Unavailable\b/;
+const MCP_MOUNT_NOTICE_AVAILABLE = /^Available\b/;
+
+/** Compact OMP's `tool-command-mount-notice` `<system-notice>` (which lists
+ *  every mounted `mcp__*` bash command, ~60+ KB with large MCP servers) into
+ *  one summary bullet while keeping non-MCP commands and leaving pi untouched.
+ *  Only added commands fold into the summary: the `Unavailable; invocations
+ *  fail:` section names removed tools agy must stop calling, so its entries
+ *  stay as written. */
+export function compactOmpUserMessageText(text: string): string {
+	if (!isOmpHost() || !text.includes("Tool command inventory changed.")) return text;
+	return text.replace(/<system-notice>\r?\n[\s\S]*?\r?\n<\/system-notice>/g, (block) => {
+		const lines = block.split(/\r?\n/);
+		const firstBody = lines.slice(1, -1).find((line) => line.trim().length > 0);
+		if (firstBody !== "Tool command inventory changed.") return block;
+		let mcpCount = 0;
+		let insertAt = -1;
+		let unavailable = false;
+		const kept: string[] = [];
+		for (const line of lines) {
+			if (MCP_MOUNT_NOTICE_UNAVAILABLE.test(line)) unavailable = true;
+			else if (MCP_MOUNT_NOTICE_AVAILABLE.test(line)) unavailable = false;
+			if (!unavailable && MCP_MOUNT_NOTICE_BULLET.test(line)) {
+				if (insertAt < 0) insertAt = kept.length;
+				mcpCount++;
+				continue;
+			}
+			kept.push(line);
+		}
+		if (mcpCount === 0) return block;
+		kept.splice(
+			insertAt,
+			0,
+			`- (${mcpCount} mounted MCP tool commands omitted; use \`bridge_tool_info\` / \`bridge_call_tool\` or run \`<tool-name> --help\` via bash)`,
+		);
+		return kept.join("\n");
+	});
+}
+
 /** The part of OMP's system prompt agy can act on. OMP renders
  *  `systemPrompt[]` as the default template body, eval-prelude guidance
  *  blocks, the project prompt, and (subagents) the subagent prompt. From the
@@ -102,11 +175,12 @@ export function ompSystemPromptText(systemPrompt: string | readonly string[] | u
 	const body = parts[0] ?? "";
 	if (!body.trimStart().startsWith(OMP_DEFAULT_PROMPT_IDENTITY)) return parts.join("\n\n");
 	const projectIdx = parts.findIndex((part, i) => i > 0 && isProjectPrompt(part));
-	const afterBody = projectIdx < 0 ? parts.slice(1) : parts.slice(projectIdx + 1);
+	const afterBody = (projectIdx < 0 ? parts.slice(1) : parts.slice(projectIdx + 1)).map(stripMcpToolCommandsSection);
 	const project = projectIdx < 0 ? { blocks: [], append: "" } : projectPromptParts(parts[projectIdx] ?? "");
+	const append = stripMcpToolCommandsSection(project.append);
 	const skills = opts.skillsTool ? lineBlock(body, "skills") : undefined;
 	const genericRules = lineBlock(body, "generic-rules");
-	return [...project.blocks, skills && `${OMP_SKILLS_INTRO}\n${skills}`, genericRules, project.append, ...afterBody]
+	return [...project.blocks, skills && `${OMP_SKILLS_INTRO}\n${skills}`, genericRules, append, ...afterBody]
 		.filter((part): part is string => typeof part === "string" && part.length > 0)
 		.join("\n\n");
 }
@@ -143,85 +217,4 @@ export function contextTools(context: TranscriptContext): Array<{ name: string }
 	return raw.flatMap((tool: unknown) =>
 		typeof tool === "object" && tool !== null && "name" in tool && typeof tool.name === "string" ? [{ name: tool.name }] : [],
 	);
-}
-
-/** Text blocks of one message's content, joined and trimmed. */
-function messageText(content: unknown): string {
-	if (typeof content === "string") return content.trim();
-	if (!Array.isArray(content)) return "";
-	return content
-		.flatMap((block: unknown) =>
-			typeof block === "object" && block !== null && "type" in block && block.type === "text" && "text" in block && typeof block.text === "string"
-				? [block.text]
-				: [],
-		)
-		.join("\n")
-		.trim();
-}
-
-/** True for a user-like message OMP generated as a summary (compaction,
- *  handoff or branch return) rather than one the user or a hook sent. */
-function isSummaryMessage(message: unknown): boolean {
-	return isOmpSummaryText(messageText(contentOf(message)));
-}
-
-/** Index where the trailing run of user-like messages starts (OMP often
- *  appends developer notices after the user's message, or sends a developer
- *  message alone); `messages.length` when the last message is not user-like.
- *  The run stops at an OMP summary message: after `/compact` the transcript
- *  is `[summary, user prompt]` and only the prompt belongs to this turn (the
- *  summary ships through the digest). A tail made only of summaries is the
- *  whole run, so it still has something to send. */
-export function trailingUserLikeStart(messages: readonly unknown[]): number {
-	const scan = (stopAtSummary: boolean): number => {
-		let start = messages.length;
-		while (start > 0) {
-			const m = messages[start - 1];
-			if (typeof m !== "object" || m === null || !("role" in m) || !isUserLikeRole(m.role)) break;
-			if (stopAtSummary && isSummaryMessage(m)) break;
-			start--;
-		}
-		return start;
-	};
-	const start = scan(true);
-	return start === messages.length ? scan(false) : start;
-}
-
-function trailingUserLike(messages: readonly unknown[]): unknown[] {
-	return messages.slice(trailingUserLikeStart(messages));
-}
-
-function contentOf(message: unknown): unknown {
-	return typeof message === "object" && message !== null && "content" in message ? message.content : undefined;
-}
-
-/** OMP: the prompt is the text of the trailing user/developer run, one
- *  message per paragraph. Null when that run carries no text. */
-export function ompUserPrompt(messages: readonly unknown[]): string | null {
-	return (
-		trailingUserLike(messages)
-			.map((m) => messageText(contentOf(m)))
-			.filter((text) => text.length > 0)
-			.join("\n\n") || null
-	);
-}
-
-/** OMP: image blocks across the trailing user/developer run. */
-export function ompUserImages(messages: readonly unknown[]): Array<{ data: string; mimeType: string }> {
-	return trailingUserLike(messages).flatMap((m) => {
-		const content = contentOf(m);
-		if (!Array.isArray(content)) return [];
-		return content.flatMap((block: unknown) =>
-			typeof block === "object" &&
-			block !== null &&
-			"type" in block &&
-			block.type === "image" &&
-			"data" in block &&
-			typeof block.data === "string" &&
-			"mimeType" in block &&
-			typeof block.mimeType === "string"
-				? [{ data: block.data, mimeType: block.mimeType }]
-				: [],
-		);
-	});
 }

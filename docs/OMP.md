@@ -2,7 +2,7 @@
 
 This fork runs the Antigravity bridge inside [OMP (oh-my-pi)](https://github.com/can1357/oh-my-pi). Features match upstream; the differences below come from how OMP differs from pi. Install and usage: [README](../README.md).
 
-Tested with OMP 19.2.1 and agy 1.5.14.
+Tested with OMP 19.4.1 and agy 1.5.22.
 
 Settings, logs and session bindings live under OMP's directories: `~/.omp/agent/antigravity-bridge/` and `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/logs/`. Model ids leave out the thinking tier (`antigravity/gemini-3-8-flash`, not `antigravity/gemini-3-8-flash-low`); choose the tier with OMP's thinking level (`:low`, `:high`, …).
 
@@ -34,15 +34,29 @@ With `systemPrompt: on`, agy receives the parts of OMP's system prompt it can us
 - the always-apply rules;
 - the text you appended with `--append-system-prompt` or `APPEND_SYSTEM.md`.
 
-Everything else in OMP's default prompt is left out because agy cannot follow it: the tool and harness instructions, the domain-rule list, the workstation summary, the workspace tree and the eval helper notes. A subagent's own prompt (its role, context, working-tree limits and completion instructions) is sent to agy as is. If you replaced OMP's system prompt with your own (a custom prompt or a `SYSTEM.md` template), it is sent to agy as is.
+Everything else in OMP's default prompt is left out because agy cannot follow it: the tool and harness instructions, the domain-rule list, the workstation summary, the workspace tree, the eval helper notes, and OMP's generated `## MCP Tool Commands` bash list (those tools already ride `bridge_tool_info` / `bridge_call_tool`, while `## MCP Server Instructions` are kept). A subagent's own prompt (its role, context, working-tree limits and completion instructions) is sent to agy as is. If you replaced OMP's system prompt with your own (a custom prompt or a `SYSTEM.md` template), it is sent to agy as is.
 
 `systemPrompt: off` applies to the agent's own turns only. OMP's one-shot calls (session titles, compaction and branch summaries) always send their system prompt, because it holds their instructions.
 
-OMP sends your latest message, plus any notices it attached after it, as the prompt. With `digest: on` (the default), the earlier conversation reaches agy as a context summary, which does not repeat that message. After `/compact` or a branch return, OMP's summary goes into the context summary rather than the prompt.
+OMP sends your latest message, plus any notices it attached after it, as the prompt (compacting `mcp__*` entries in OMP's `tool-command-mount-notice` `<system-notice>` into one summary line so large MCP servers do not exhaust the ACP message budget on Turn 1). With `digest: on` (the default), the earlier conversation reaches agy as a context summary, which does not repeat that message. After `/compact` or a branch return, OMP's summary goes into the context summary rather than the prompt.
+
+On the ACP engine one turn travels as one message, and agy 1.5.22 cuts a message past roughly 190,000 bytes of prose, its end included, so the question at the end would be lost. The bridge keeps each message within 96,000 bytes (as many characters of English text, fewer of scripts that take several bytes per character): the context summary shrinks to the room the system prompt and your message leave, and a `/handoff` may use the whole budget for it. A message longer than the budget by itself (your text plus the system prompt or tool results sent with it) is still sent, without a context summary and with a warning. With `handoff: sync`, a session whose history no longer fits one message (or 3 MiB once its images are counted) switches to the context summary until it is compacted; when that switch starts a new agy conversation, the summary may fill the whole message, since it is all that conversation knows.
+
+### OMP's own tools
+
+On the ACP engine agy calls OMP's file tools directly, as upstream does with pi's: `read`, `bash`, `edit`, `write`, `grep`, `find` and OMP's `glob`; on stream-json it uses its own file tools instead. OMP's other builtins that only run inside OMP, such as `ask`, `task`, `todo`, `wait`, `lsp`, `eval`, `web_search`, `ast_edit`, `debug`, `context_notes`, `memory_edit`, `goal` and `yield`, are listed in `bridge_tool_info` and run through `bridge_call_tool` on both engines (`/agy bridge all` or `codemode`). `checkpoint`, `rewind` and `new_context` are never offered, because they rewrite OMP's transcript while agy keeps its own copy of the conversation. A bridged `task` call gets two minutes before it hands agy a poll handle, like other subagent tools.
 
 ### Skills
 
 The `activate_skill` catalog is the session's real skill list, including skills from installed plugins, and leaves out skills OMP hides from the model. It follows the skills list in OMP's system prompt: when OMP lists no skills there (every skill hidden, or no active tool can read `skill://`), the bridge offers none. If you replaced OMP's system prompt with your own, the bridge cannot tell and offers every skill.
+
+### Staged-home paths
+
+agy names its own files (brain artifacts, linked config directories such as skills) through the private home the bridge stages for it, and that home is removed when OMP exits. When agy passes such a path to a bridged tool after a restart, the bridge points it at the same file under the shared `~/.gemini` instead. This applies only to path arguments (`path`, `file_path`, `cwd`, `uri`, ...), shell commands and the file headers of an `edit` input, and only while the staged home is gone: a live home still resolves through its own links. File contents, code and prompts that quote such a path, the bare link paths themselves (with or without a trailing `/`), paths with a `..` segment and files private to the home (its `config/mcp_config.json`) are left as written. Each rewrite is logged as `staged-path-canonicalized` with the path before and after (`AGY_DEBUG=1`).
+
+### Requests without tools
+
+A request that disables tools (`toolChoice: "none"`, as OMP's `/handoff` sends) cannot run a tool loop, so a bridged tool call agy makes during it gets an error result telling it to answer in text, and the prompt says the same. agy's own native tools are not blocked by this; with the approval gate on they still need approval.
 
 ### Native tool steps
 

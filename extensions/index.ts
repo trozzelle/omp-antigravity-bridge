@@ -125,7 +125,7 @@ import { Type } from "typebox";
 import { patchStatus, restorePatch } from "../src/patch-cleanup.js";
 import { withDialogLock } from "../src/dialog-lock.js";
 import {
-	POLL_RUN_CARD, acpPermissionPolicy, applySettingsChange, collectOmpNativeFileOps, createOmpOneshots, effectiveGateMode, emitDisplayCard, emitNativeEventStep, importLegacyDialogs, isOmpHost,
+	POLL_RUN_CARD, acpPermissionPolicy, applySettingsChange, canonicalToolArgPaths, collectOmpNativeFileOps, createOmpOneshots, effectiveGateMode, emitDisplayCard, emitNativeEventStep, importLegacyDialogs, isOmpHost,
 	isOmpWorkerRealm, nativeStepMode, nativeStepsPickerRows, nativeStepsSettingsRows, ompRefusesPatchCleanup, ompSettingsMenu,
 	ompSessionKind, pollRunSummary, readOmpApprovalSettings, registerCardContextFilter, registerCardRenderers, runStepsCommand, sessionKindOf,
 	setupOmpHost, shouldRegisterReplayWrapper, showReport, watchOmpModelChanges, wireOmpApprovalGate, type DialogRow, type NativeSteps, type SessionKind,
@@ -163,6 +163,12 @@ export function formatWarningToast(event: string, data?: unknown): string | unde
 	}
 	if (event === "turn-error") {
 		return `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
+	}
+	if (event === "acp-message-over-budget") {
+		return `This message is ${String(d.bytes ?? "")} bytes; Antigravity reliably reads about ${String(d.budget ?? "")} per turn, so no context summary rides along and agy may cut the rest, ending included`;
+	}
+	if (event === "sync-budget-fallback") {
+		return "Session history and its attachments no longer fit one Antigravity turn; using the digest handoff until the session is compacted";
 	}
 	return `Antigravity warning: ${event}`;
 }
@@ -1223,14 +1229,20 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				const { proxied } = partitionBridgeTools(getBridgeTools());
 				return Promise.resolve(formatBridgeToolInfo(proxied, args.names));
 			}
-			const dispatchPiTool = (targetName: string, targetArgs: Record<string, unknown>) =>
-				roundTrips.onToolCall(callId, targetName, targetArgs, signal).then((r) => {
+			const dispatchPiTool = (targetName: string, rawArgs: Record<string, unknown>) => {
+				// agy recalls its own files through staged-home paths that die
+				// with the pi process that staged them.
+				const rewrites: Array<{ from: string; to: string }> = [];
+				const targetArgs = canonicalToolArgPaths(targetName, rawArgs, { onRewrite: (from, to) => rewrites.push({ from, to }) });
+				if (rewrites.length > 0) mcpLog("staged-path-canonicalized", { name: targetName, rewrites });
+				return roundTrips.onToolCall(callId, targetName, targetArgs, signal).then((r) => {
 					// Early-ack: answer the HTTP request before agy's ~180s client
 					// deadline with a poll handle; pi keeps executing meanwhile.
 					if (!("escalated" in r)) return r;
 					mcpLog("call-tool-escalated", { name: targetName, callId: r.callId });
 					return formatEscalatedAck(r);
 				});
+			};
 			if (name === CALL_TOOL_NAME) {
 				const parsed = parseBridgeCallRequest(args, getBridgeTools());
 				if (!parsed.ok) {
