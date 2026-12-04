@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.20.0-omp.1 - 2026-12-04
+
+Upstream base: 1.20.0.
+
 - omp: OMP compatibility for upstream 1.18–1.20: handle the `ACP lean agent` row in `/agy` settings (`applySettingsChange`), scope `/agy tasks` and `/agy artifacts` session lookup to the `@lean` key when `acp.leanAgent` is on, and wire `acp.digestMaxChars` into the ACP message-budget digest fitter (settings, commands, provider)
 
 ## v1.17.2-omp.4 - 2026-12-03
