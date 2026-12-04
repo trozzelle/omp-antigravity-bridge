@@ -188,6 +188,12 @@ describe("/agy settings on OMP 19.2", () => {
 		expect(notes.some(note => note.message === "Saved: inactivity cap=10m")).toBe(true);
 	});
 
+	it("exposes ACP lean agent in /agy settings and saves confirmed changes", async () => {
+		const { notes, savedConfig } = await runSettings(["ACP lean agent", undefined, "Save changes"]);
+		expect((savedConfig.acp as { leanAgent?: boolean } | undefined)?.leanAgent).toBe(true);
+		expect(notes.some(note => note.message === "Saved: ACP lean agent=on (restart applies)")).toBe(true);
+	});
+
 	it("supports /agy inactivity <1-1440|off> subcommand", async () => {
 		const notes: Array<{ message: string; level: string }> = [];
 		const agy = await loadAgyCommand();
@@ -251,5 +257,21 @@ describe("/agy tasks tail", () => {
 		const agy = await loadAgyCommand();
 		await agy("tasks tail", commandCtx(notes, true));
 		expect(notes).toEqual([{ message: "usage: /agy tasks tail <id>. /agy tasks lists them.", level: "warning" }]);
+	});
+
+	it("/agy tasks tail resolves the @lean session key when acp.leanAgent is on", async () => {
+		fs.writeFileSync(
+			path.join(root, "agent", "antigravity-bridge", "config.json"),
+			JSON.stringify({ engine: "acp", acp: { leanAgent: true } }),
+		);
+		fs.writeFileSync(
+			path.join(root, "agent", "antigravity-bridge", "sessions.json"),
+			JSON.stringify({ [`sid:${SESSION_ID}@acp@lean`]: { conversationId: BOUND, lastStepIdx: 3 } }),
+		);
+		writeTaskLog(12, "lean task output\n");
+		const notes: Array<{ message: string; level: string }> = [];
+		const agy = await loadAgyCommand();
+		await agy("tasks tail 12", commandCtx(notes, true));
+		expect(notes).toEqual([{ message: "task #12 tail:\nlean task output\n", level: "info" }]);
 	});
 });

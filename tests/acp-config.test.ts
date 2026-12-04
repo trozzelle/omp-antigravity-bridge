@@ -33,9 +33,10 @@ test("engine defaults to acp (stream-json is the fallback)", () => {
 	try {
 		const c = loadConfig(p);
 		assert.equal(c.engine, "acp");
-		assert.deepEqual(Object.keys(c.acp), ["usageEstimate", "sessionTimeoutMs", "sessionRetryOnTimeout"]);
+		assert.deepEqual(Object.keys(c.acp), ["usageEstimate", "sessionTimeoutMs", "sessionRetryOnTimeout", "digestMaxChars", "leanAgent"]);
 		assert.equal(c.acp.sessionTimeoutMs, 20_000);
 		assert.equal(c.acp.sessionRetryOnTimeout, false);
+		assert.equal(c.acp.digestMaxChars, 24_000);
 	} finally {
 		rm(p);
 	}
@@ -357,6 +358,49 @@ test("acp.sessionTimeoutMs defaults to 20000; valid overrides persist and invali
 	}
 });
 
+test("acp.digestMaxChars defaults to 24000; file and AGY_ACP_DIGEST_MAX_CHARS overrides work and invalid values warn", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_ACP_DIGEST_MAX_CHARS;
+	delete process.env.AGY_ACP_DIGEST_MAX_CHARS;
+	try {
+		assert.equal(loadConfig(p).acp.digestMaxChars, 24_000);
+		saveConfig({ acp: { digestMaxChars: 80_000 } }, p);
+		assert.equal(loadConfig(p).acp.digestMaxChars, 80_000);
+		// Unrelated save preserves digestMaxChars.
+		saveConfig({ digest: true }, p);
+		assert.equal(loadConfig(p).acp.digestMaxChars, 80_000);
+
+		const raw = JSON.parse(fs.readFileSync(p, "utf8")) as { acp: Record<string, unknown> };
+		for (const bad of [0, 3_999, 120_001, 24_000.5, "nope", true]) {
+			raw.acp.digestMaxChars = bad;
+			fs.writeFileSync(p, JSON.stringify(raw));
+			const loaded = loadConfig(p);
+			assert.equal(loaded.acp.digestMaxChars, 24_000);
+			assert.ok(
+				loaded.parseWarnings?.some((w) => w.startsWith("acp.digestMaxChars:")),
+				`expected parse warning for ${JSON.stringify(bad)}`,
+			);
+		}
+
+		// Valid file restored, then env wins without baking into disk on saveConfig.
+		saveConfig({ acp: { digestMaxChars: 64_000 } }, p);
+		process.env.AGY_ACP_DIGEST_MAX_CHARS = "96000";
+		assert.equal(loadConfig(p).acp.digestMaxChars, 96_000);
+		saveConfig({ mode: "plan" }, p);
+		delete process.env.AGY_ACP_DIGEST_MAX_CHARS;
+		assert.equal(loadConfig(p).acp.digestMaxChars, 64_000);
+
+		process.env.AGY_ACP_DIGEST_MAX_CHARS = "999999";
+		const envBad = loadConfig(p);
+		assert.equal(envBad.acp.digestMaxChars, 24_000);
+		assert.ok(envBad.parseWarnings?.some((w) => w.startsWith("AGY_ACP_DIGEST_MAX_CHARS:")));
+	} finally {
+		if (prev === undefined) delete process.env.AGY_ACP_DIGEST_MAX_CHARS;
+		else process.env.AGY_ACP_DIGEST_MAX_CHARS = prev;
+		rm(p);
+	}
+});
+
 test("acp.sessionRetryOnTimeout defaults to false; file and env overrides work", () => {
 	const p = tmpConfig();
 	const prev = process.env.AGY_ACP_SESSION_RETRY;
@@ -375,6 +419,52 @@ test("acp.sessionRetryOnTimeout defaults to false; file and env overrides work",
 	} finally {
 		if (prev === undefined) delete process.env.AGY_ACP_SESSION_RETRY;
 		else process.env.AGY_ACP_SESSION_RETRY = prev;
+		rm(p);
+	}
+});
+
+test("AGY_ACP_LEAN_AGENT junk falls back to the default and warns (issue #23)", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_ACP_LEAN_AGENT;
+	try {
+		process.env.AGY_ACP_LEAN_AGENT = "yes";
+		const c = loadConfig(p);
+		assert.equal(c.acp.leanAgent, false);
+		assert.ok(
+			(c.parseWarnings ?? []).some((w) => w.includes("AGY_ACP_LEAN_AGENT")),
+			`warning missing, got: ${JSON.stringify(c.parseWarnings)}`,
+		);
+		// A valid env value never warns.
+		process.env.AGY_ACP_LEAN_AGENT = "on";
+		const c2 = loadConfig(p);
+		assert.equal(c2.acp.leanAgent, true);
+		assert.equal(c2.parseWarnings, undefined);
+	} finally {
+		if (prev === undefined) delete process.env.AGY_ACP_LEAN_AGENT;
+		else process.env.AGY_ACP_LEAN_AGENT = prev;
+		rm(p);
+	}
+});
+
+test("acp.leanAgent defaults to false; file and AGY_ACP_LEAN_AGENT overrides work", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_ACP_LEAN_AGENT;
+	delete process.env.AGY_ACP_LEAN_AGENT;
+	try {
+		assert.equal(loadConfig(p).acp.leanAgent, false);
+		saveConfig({ acp: { usageEstimate: "estimate", sessionTimeoutMs: 20_000, sessionRetryOnTimeout: false, leanAgent: true } }, p);
+		assert.equal(loadConfig(p).acp.leanAgent, true);
+		// Unrelated saves never clobber the lean choice.
+		saveConfig({ digest: true }, p);
+		assert.equal(loadConfig(p).acp.leanAgent, true);
+
+		process.env.AGY_ACP_LEAN_AGENT = "0";
+		assert.equal(loadConfig(p).acp.leanAgent, false);
+		process.env.AGY_ACP_LEAN_AGENT = "true";
+		assert.equal(loadConfig(p).acp.leanAgent, true);
+	} finally {
+		if (prev === undefined) delete process.env.AGY_ACP_LEAN_AGENT;
+		else process.env.AGY_ACP_LEAN_AGENT = prev;
 		rm(p);
 	}
 });

@@ -97,6 +97,18 @@ export interface AcpConfig {
 	 *  recover if the server process itself has a wedged socket.
 	 *  Env AGY_ACP_SESSION_RETRY wins over the file. */
 	sessionRetryOnTimeout: boolean;
+	/** Max characters for ACP context-continuity digests (embeddedContext
+	 *  resource block). Default 24000; valid range 4000..120000 (120k verified
+	 *  by scripts/probe-acp-context.mjs). Raise when sessions keep a large
+	 *  post-compaction tail (e.g. keepRecentTokens >= 40k) so recent turns are
+	 *  not starved after compaction rotation. Env AGY_ACP_DIGEST_MAX_CHARS wins
+	 *  over the file. Stream-json ignores this and keeps its 8k / 25KB cap. */
+	digestMaxChars: number;
+	/** Lean agent mode: spawn the ACP engine with a staged lean agent file
+	 *  (default components excluded) so the model's only tool is the bridge
+	 *  MCP surface. Default false; changing it requires a pi restart (the
+	 *  agent file stages at spawn). Env AGY_ACP_LEAN_AGENT wins over the file. */
+	leanAgent: boolean;
 }
 
 export interface AgyConfig {
@@ -147,10 +159,11 @@ export interface AgyConfig {
 	 *  always available. */
 	patchCleanupNotified?: boolean;
 	/** Consent record for the stream-json warning modal (google-antigravity/
-	 *  antigravity-cli#1890: 4x custom-agent quota rate on agy 1.5.17+, and the
-	 *  engine runs outside Google's sanctioned integration surface). Set when
-	 *  the user explicitly keeps stream-json or switches away; absent/false
-	 *  re-asks on the next TUI start. Never set by headless runs. */
+	 *  antigravity-cli#1890: the staged prompt rides `--agent`, so turns bill
+	 *  as custom-agent requests; Google weighted those at 4x quota on agy
+	 *  1.5.17 and reverted it server-side on 2026-11-30). The modal is PAUSED
+	 *  (no call site shows it), so this flag is written by nothing today and
+	 *  kept only for the rewire. */
 	streamJsonAcknowledged?: boolean;
 	/** config.json values that were present but unparseable and fell back or
 	 *  failed closed (issue #23). Surfaced by /agy doctor; undefined when
@@ -251,17 +264,45 @@ const DEFAULTS: AgyConfig = {
 		usageEstimate: "estimate",
 		sessionTimeoutMs: 20_000,
 		sessionRetryOnTimeout: false,
+		digestMaxChars: 24_000,
+		leanAgent: false,
 	},
 };
 
 const MIN_ACP_SESSION_TIMEOUT_MS = 1_000;
 const MAX_ACP_SESSION_TIMEOUT_MS = 300_000;
 
+// issue #41, patch by @pechhe: 120k is the probe-verified extremity-recall
+// ceiling (scripts/probe-acp-context.mjs); below the floor the digest clamps
+// to summary-head-only.
+export const DEFAULT_ACP_DIGEST_MAX_CHARS = 24_000;
+export const MIN_ACP_DIGEST_MAX_CHARS = 4_000;
+export const MAX_ACP_DIGEST_MAX_CHARS = 120_000;
+
 function parseSessionTimeoutMs(raw: unknown, fallback: number): number {
 	if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
 	const n = typeof raw === "number" ? raw : Number(String(raw).trim());
 	if (!Number.isSafeInteger(n)) return fallback;
 	return n >= MIN_ACP_SESSION_TIMEOUT_MS && n <= MAX_ACP_SESSION_TIMEOUT_MS ? n : fallback;
+}
+
+function parseAcpDigestMaxChars(
+	raw: unknown,
+	fallback: number,
+	label?: string,
+	warnings?: string[],
+): number {
+	if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return fallback;
+	const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : Number.NaN;
+	if (Number.isSafeInteger(n) && n >= MIN_ACP_DIGEST_MAX_CHARS && n <= MAX_ACP_DIGEST_MAX_CHARS) {
+		return n;
+	}
+	if (label && warnings) {
+		warnings.push(
+			`${label}: ${JSON.stringify(raw)} is not an integer in ${MIN_ACP_DIGEST_MAX_CHARS}..${MAX_ACP_DIGEST_MAX_CHARS}; using default ${fallback}`,
+		);
+	}
+	return fallback;
 }
 
 /** Hard ceiling for a free-typed turn cap: one day, in minutes. */
@@ -526,7 +567,21 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 	const sessionRetryOnTimeout = envSessionRetry !== undefined
 		? ["1", "true", "on"].includes(envSessionRetry.toLowerCase())
 		: parseBoolish(fileAcp.sessionRetryOnTimeout, "acp.sessionRetryOnTimeout", DEFAULTS.acp.sessionRetryOnTimeout, parseWarnings);
-	const acp: AcpConfig = { usageEstimate, sessionTimeoutMs, sessionRetryOnTimeout };
+	const envDigestMax = process.env.AGY_ACP_DIGEST_MAX_CHARS;
+	const digestMaxChars =
+		envDigestMax !== undefined
+			? parseAcpDigestMaxChars(envDigestMax, DEFAULTS.acp.digestMaxChars, "AGY_ACP_DIGEST_MAX_CHARS", parseWarnings)
+			: parseAcpDigestMaxChars(fileAcp.digestMaxChars, DEFAULTS.acp.digestMaxChars, "acp.digestMaxChars", parseWarnings);
+	const envLeanRaw = process.env.AGY_ACP_LEAN_AGENT;
+	const leanAgent =
+		envLeanRaw === undefined
+			? parseBoolish(fileAcp.leanAgent, "acp.leanAgent", DEFAULTS.acp.leanAgent, parseWarnings)
+			: (parseBoolishLiteral(envLeanRaw) ?? (() => {
+				// Issue #23 convention: junk falls back to the default AND warns.
+				parseWarnings.push(`AGY_ACP_LEAN_AGENT: ${JSON.stringify(envLeanRaw)} is not a recognized boolean (true/false, on/off, 1/0); using default ${DEFAULTS.acp.leanAgent}`);
+				return DEFAULTS.acp.leanAgent;
+			})());
+	const acp: AcpConfig = { usageEstimate, sessionTimeoutMs, sessionRetryOnTimeout, digestMaxChars, leanAgent };
 	Object.assign(acp, loadOmpAcp(fileAcp));
 
 	// Custom agent for stream-json turns (--agent). Env wins over the file
@@ -603,6 +658,14 @@ export function saveConfig(patch: ConfigPatch, configFile: string = configPath()
 			patchAcp?.sessionRetryOnTimeout
 				?? parseBoolishLiteral(fileAcp.sessionRetryOnTimeout)
 				?? DEFAULTS.acp.sessionRetryOnTimeout,
+		digestMaxChars: parseAcpDigestMaxChars(
+			patchAcp?.digestMaxChars ?? fileAcp.digestMaxChars,
+			DEFAULTS.acp.digestMaxChars,
+		),
+		leanAgent:
+			patchAcp?.leanAgent
+				?? parseBoolishLiteral(fileAcp.leanAgent)
+				?? DEFAULTS.acp.leanAgent,
 	};
 	Object.assign(mergedAcp, saveOmpAcp(patchAcp, fileAcp));
 	// The DEFAULTS 0 is a load-time placeholder (defaultTurnTimeoutMin resolves
