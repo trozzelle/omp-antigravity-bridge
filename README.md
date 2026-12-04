@@ -115,10 +115,12 @@ Without the gate, agy runs commands without asking, like every other tool in a y
 | `digest`: send OMP-side context agy hasn't seen | `on` | `/agy digest on\|off` | `AGY_DIGEST` |
 | `systemPrompt`: send your context files, skills list and appended system prompt to new agy conversations | `on` | `/agy system-prompt on\|off` | `AGY_SYSTEM_PROMPT` |
 | `acp.nativeSteps`: show agy's own tool steps (ACP) as `inline` trace lines in the reply's thinking, or as `cards` that OMP draws below the finished reply | `inline` | `/agy steps inline\|cards` | `AGY_NATIVE_STEPS` |
+| `acp.leanAgent`: run ACP with a staged lean agent (bridge MCP tools only, no native agy tools; restart to apply) | `off` | `/agy lean on\|off` | `AGY_ACP_LEAN_AGENT` |
+| `acp.digestMaxChars`: max characters for ACP context digests (`4000`–`120000`, clamped to the 96,000-byte ACP message budget) | `24000` | | `AGY_ACP_DIGEST_MAX_CHARS` |
 | `readOnly`: refuse every turn | `off` | `/agy readonly on\|off` | `AGY_READONLY` |
 | `skipPermissions`: auto-approve agy's own permission prompts (needed headless) | `on` | `/agy permissions on\|off` | `AGY_SKIP_PERMISSIONS` |
 | `turnTimeoutMin`: cap on one turn, in minutes; pauses while OMP tools run | `0` (no cap) in the TUI, `20` headless | `/agy timeout <1-1440\|off>` | `AGY_TURN_TIMEOUT_MIN` |
-| `inactivityTimeoutMin`: fail a turn after this many minutes of silence | `5` | | `AGY_INACTIVITY_TIMEOUT_MIN` |
+| `inactivityTimeoutMin`: fail a turn after this many minutes of silence | `5` | `/agy inactivity <1-1440\|off>` | `AGY_INACTIVITY_TIMEOUT_MIN` |
 | `defaultModel`: the `AskAntigravity` model, as an alias or an exact id | `gemini-4-hydrogen` | `/agy model flash\|pro\|gemini` | `AGY_DEFAULT_MODEL` |
 | `defaultThinking`: the `AskAntigravity` thinking level | `medium` | `/agy thinking low\|medium\|high\|xhigh` | `AGY_DEFAULT_THINKING` |
 | `approvals.gateMode`: `auto` (follow OMP's approval settings), `dedicated` (always on), `off` | `auto` | | `AGY_APPROVALS` |

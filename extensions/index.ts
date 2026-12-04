@@ -863,6 +863,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		driver,
 		acpDriver,
 		engine,
+		leanAgent,
 		getMcpPort: () => mcpHandle?.port ?? null,
 	streamIsolated: streamHome.isolated,
 		bridgeTools: getBridgeTools,
@@ -1483,6 +1484,8 @@ interface AgyCommandCtx {
 	acpDriver: AcpDriver;
 	/** Engine latched at extension load (see the provider wiring note). */
 	engine: Engine;
+	/** Lean agent mode latched at extension load (see sessionKey). */
+	leanAgent: boolean;
 	getMcpPort: () => number | null;
 	/** stream-json MCP-home isolation state (issue #14): false when the CLI
 	 *  refused --gemini_dir or a sandbox override kept the legacy path. */
@@ -1567,7 +1570,7 @@ function statusText(ctx: AgyCommandCtx): string {
  *  throwaway session. */
 function currentConversationId(ctx: AgyCommandCtx, cmdCtx: ExtensionCommandContext): string | undefined {
 	const sid = liveSessionId(cmdCtx.sessionManager);
-	const key = sessionKey(sid ? { sessionId: sid } : undefined, cmdCtx.cwd, ctx.engine);
+	const key = sessionKey(sid ? { sessionId: sid } : undefined, cmdCtx.cwd, ctx.engine, ctx.leanAgent);
 	const bound = ctx.store.get(key)?.conversationId;
 	if (bound) return bound;
 	return (ctx.engine === "acp" ? ctx.acpDriver : ctx.driver).snapshot().conversationId ?? undefined;
