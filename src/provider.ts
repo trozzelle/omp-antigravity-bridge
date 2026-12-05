@@ -2918,6 +2918,7 @@ async function runTurnDriver(
 	// on an unknown --conversation instead of silently opening a fresh one. Clear
 	// the stale binding so the next turn recovers instead of failing forever.
 	const missingConversation =
+		!redeliverySideTrip &&
 		outcome.status === "ERROR" &&
 		outcome.modelOutputSeen === false &&
 		Boolean(existing?.conversationId) &&

@@ -10,12 +10,12 @@ import { ompApprovalToolCall } from "../../src/omp/approval-tool.js";
 import { ToolRoundTrips, createStreamSimple } from "../../src/provider.js";
 import { SessionStore } from "../../src/sessions.js";
 describe("agy 1.5.22+ edit_file multi-edit approval mapping", () => {
-	test("maps edit_file Edits arrays onto shadow edit entries", () => {
+	test("maps edit_file Edits arrays (including deletion hunks) onto shadow edit entries", () => {
 		const mapped = mapNativeToShadow("edit_file", {
 			Path: "/w/app.ts",
 			Edits: [
 				{ Target: "const a = 1;", Replacement: "const a = 2;" },
-				{ Target: "return a;", Replacement: "return a + 1;" },
+				{ Target: "console.log(a);\n", Replacement: "" },
 			],
 		});
 		assert.deepEqual(mapped, {
@@ -24,7 +24,7 @@ describe("agy 1.5.22+ edit_file multi-edit approval mapping", () => {
 				path: "/w/app.ts",
 				edits: [
 					{ oldText: "const a = 1;", newText: "const a = 2;" },
-					{ oldText: "return a;", newText: "return a + 1;" },
+					{ oldText: "console.log(a);\n", newText: "" },
 				],
 			},
 		});
@@ -33,15 +33,20 @@ describe("agy 1.5.22+ edit_file multi-edit approval mapping", () => {
 		assert.deepEqual(ompCall.args.edits, mapped!.input.edits);
 	});
 
-	test("fails closed when edit_file Edits is empty, malformed, or carries no change text", () => {
+	test("fails closed when edit_file Edits is empty, null alone, malformed, or carries no change text", () => {
 		assert.equal(mapNativeToShadow("edit_file", { Path: "/w/app.ts", Edits: [] }), null);
+		assert.equal(mapNativeToShadow("edit_file", { Path: "/w/app.ts", Edits: null }), null);
 		assert.equal(mapNativeToShadow("edit_file", { Path: "/w/app.ts", Edits: [{}, "junk"] }), null);
 		assert.equal(mapNativeToShadow("edit_file", { Path: "/w/app.ts", Edits: "not-an-array" }), null);
 	});
 
-	test("keeps single-edit edit_file mapping when Edits is absent", () => {
+	test("keeps single-edit edit_file mapping when Edits is absent or explicitly null", () => {
 		assert.deepEqual(
 			mapNativeToShadow("edit_file", { Path: "/w/app.ts", Target: "old", Replacement: "new" }),
+			{ shadow: "edit", input: { path: "/w/app.ts", edits: [{ oldText: "old", newText: "new" }] } },
+		);
+		assert.deepEqual(
+			mapNativeToShadow("edit_file", { Path: "/w/app.ts", Target: "old", Replacement: "new", Edits: null }),
 			{ shadow: "edit", input: { path: "/w/app.ts", edits: [{ oldText: "old", newText: "new" }] } },
 		);
 	});
@@ -126,6 +131,7 @@ describe("agy 1.5.20+ stream-json missing conversation recovery", () => {
 				};
 			},
 		} as unknown as StreamDriver;
+		const logged: Array<{ event: string; data: unknown }> = [];
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-compat-"));
 		try {
 			const store = new SessionStore(path.join(dir, "sessions.json"));
@@ -134,6 +140,7 @@ describe("agy 1.5.20+ stream-json missing conversation recovery", () => {
 				store,
 				driver,
 				roundTrips: new ToolRoundTrips(driver),
+				log: (event, data) => logged.push({ event, data }),
 			});
 			const t1 = await runStreamTurn(streamSimple, dir, "one");
 			assert.equal(t1.type, "done");
@@ -144,6 +151,89 @@ describe("agy 1.5.20+ stream-json missing conversation recovery", () => {
 			const t3 = await runStreamTurn(streamSimple, dir, "three");
 			assert.equal(t3.type, "done");
 			assert.equal(seen[2]?.conversationId ?? null, null);
+			assert.ok(
+				logged.some(
+					(e) =>
+						e.event === "turn-error" &&
+						(e.data as { reason?: string; conversation?: string })?.reason === "conversation-not-found" &&
+						(e.data as { conversation?: string })?.conversation === "conv-stale",
+				),
+			);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("clears stale binding on stderr-only non-zero exit (conversationId undefined, sawResult false)", async () => {
+		const scripted: TurnOutcome[] = [
+			{
+				status: "OK",
+				response: "ok",
+				finished: true,
+				aborted: false,
+				conversationId: "conv-stderr",
+				modelOutputSeen: true,
+				sawResult: true,
+			},
+			{
+				status: "ERROR",
+				response: "",
+				error: 'error: conversation "conv-stderr" not found',
+				finished: true,
+				aborted: false,
+				conversationId: undefined,
+				modelOutputSeen: false,
+				sawResult: false,
+			},
+			{
+				status: "OK",
+				response: "recovered",
+				finished: true,
+				aborted: false,
+				conversationId: "conv-fresh",
+				modelOutputSeen: true,
+				sawResult: true,
+			},
+		];
+		let idx = 0;
+		const seen: DriverTurnRequest[] = [];
+		const logged: Array<{ event: string; data: unknown }> = [];
+		const driver = {
+			run: async (opts: DriverTurnRequest) => {
+				seen.push(opts);
+				const outcome = scripted[Math.min(idx++, scripted.length - 1)];
+				return {
+					id: `turn-${idx}`,
+					outcome: Promise.resolve(outcome),
+					next: async () => null,
+					pushExternal: () => {},
+				};
+			},
+		} as unknown as StreamDriver;
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-compat-"));
+		try {
+			const store = new SessionStore(path.join(dir, "sessions.json"));
+			const streamSimple = createStreamSimple({
+				entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
+				store,
+				driver,
+				roundTrips: new ToolRoundTrips(driver),
+				log: (event, data) => logged.push({ event, data }),
+			});
+			await runStreamTurn(streamSimple, dir, "one");
+			const t2 = await runStreamTurn(streamSimple, dir, "two");
+			assert.equal(t2.type, "error");
+			assert.match(t2.message ?? "", /fresh conversation/);
+			await runStreamTurn(streamSimple, dir, "three");
+			assert.equal(seen[2]?.conversationId ?? null, null);
+			assert.ok(
+				logged.some(
+					(e) =>
+						e.event === "turn-error" &&
+						(e.data as { reason?: string; conversation?: string })?.reason === "conversation-not-found" &&
+						(e.data as { conversation?: string })?.conversation === "conv-stderr",
+				),
+			);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

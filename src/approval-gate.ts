@@ -143,7 +143,8 @@ export function mapNativeToShadow(name: string, args: Record<string, unknown>): 
 		case "edit_file": {
 			const path = targetPath(a.TargetFile);
 			if (path === null) return null;
-			if (name === "edit_file" && a.Edits !== undefined) {
+			const hasSingleEdit = pick(a.Target, a.SearchText) !== "" || pick(a.Replacement, a.ReplacementContent) !== "";
+			if (name === "edit_file" && a.Edits !== undefined && (a.Edits !== null || !hasSingleEdit)) {
 				const edits = mapChunks(a.Edits);
 				return edits ? { shadow: "edit", input: { path, edits } } : null;
 			}
