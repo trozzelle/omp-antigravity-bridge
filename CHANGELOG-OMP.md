@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: map `edit_file`'s multi-edit `Edits` array (added in agy 1.5.22) into the approval gate's shadow and OMP approval edits, failing closed on empty or unresolvable chunks (approval-gate) [upstreamable]
 
 ## v1.20.0-omp.1 - 2026-12-04
 
