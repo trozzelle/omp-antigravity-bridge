@@ -5,6 +5,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 ## Unreleased
 
 - omp: map `edit_file`'s multi-edit `Edits` array (added in agy 1.5.22) into the approval gate's shadow and OMP approval edits, failing closed on empty or unresolvable chunks (approval-gate) [upstreamable]
+- omp: clear the saved stream-json conversation binding when `agy` 1.5.20+ exits with `conversation "<id>" not found` and no model output, so the next turn opens a fresh conversation instead of staying wedged until `/agy clear` (provider) [upstreamable]
 
 ## v1.20.0-omp.1 - 2026-12-04
 

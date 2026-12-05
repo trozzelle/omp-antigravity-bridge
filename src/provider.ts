@@ -2914,16 +2914,30 @@ async function runTurnDriver(
 		outcome.sawResult === false &&
 		outcome.modelOutputSeen === false &&
 		Boolean(existing?.conversationId);
-	if (silentDrop || poisonedResume) {
+	// agy 1.5.20+: stream-json exits non-zero with `conversation "<id>" not found`
+	// on an unknown --conversation instead of silently opening a fresh one. Clear
+	// the stale binding so the next turn recovers instead of failing forever.
+	const missingConversation =
+		outcome.status === "ERROR" &&
+		outcome.modelOutputSeen === false &&
+		Boolean(existing?.conversationId) &&
+		typeof outcome.error === "string" &&
+		/\bconversation\s+"?[^\s"]+"?\s+not\s+found\b/i.test(outcome.error);
+	if (silentDrop || poisonedResume || missingConversation) {
 		if (!ephemeral && (existing?.conversationId || outcome.conversationId)) {
 			store.delete(key);
+			if (existing?.conversationId) stagedAgentByConversation.delete(existing.conversationId);
 			if (outcome.conversationId) stagedAgentByConversation.delete(outcome.conversationId);
 		}
 		deps.log?.(
 			"turn-error",
 			{
-				reason: silentDrop ? "silent-overcap-drop" : "poisoned-conversation",
-				conversation: outcome.conversationId ?? null,
+				reason: silentDrop
+					? "silent-overcap-drop"
+					: missingConversation
+						? "conversation-not-found"
+						: "poisoned-conversation",
+				conversation: outcome.conversationId ?? existing?.conversationId ?? null,
 			},
 			"error",
 		);
@@ -2939,7 +2953,9 @@ async function runTurnDriver(
 			"error",
 			silentDrop
 				? `agy returned success but produced no model output: ${dropCause}. Common cause: a very large pasted prompt. The conversation binding was cleared; retry with a smaller prompt.`
-				: "agy stopped responding on the resumed conversation (no response frame before the deadline; the conversation is dead). The binding was cleared, so the next antigravity turn starts a fresh conversation.",
+				: missingConversation
+					? "agy could not find the saved conversation (it may have been deleted or belong to another app). The binding was cleared, so the next antigravity turn starts a fresh conversation."
+					: "agy stopped responding on the resumed conversation (no response frame before the deadline; the conversation is dead). The binding was cleared, so the next antigravity turn starts a fresh conversation.",
 		);
 		return;
 	}
