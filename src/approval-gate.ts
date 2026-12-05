@@ -116,6 +116,16 @@ export function mapNativeToShadow(name: string, args: Record<string, unknown>): 
 		}
 		return null;
 	};
+	const mapChunks = (raw: unknown): Array<{ oldText: string; newText: string }> | null => {
+		const chunks = Array.isArray(raw) ? raw : [];
+		const edits = chunks.map((c) => {
+			const chunk = (c ?? {}) as Record<string, unknown>;
+			return { oldText: pick(chunk.Target, chunk.SearchText), newText: pick(chunk.Replacement, chunk.ReplacementContent) };
+		});
+		// Fail closed: a path with no resolvable chunk is a shadow edit
+		// carrying no change information - deny instead of parking it.
+		return edits.length === 0 || edits.every((e) => e.oldText === "" && e.newText === "") ? null : edits;
+	};
 	switch (name) {
 		case "run_command": {
 			const input: Record<string, unknown> = { command: str(a.CommandLine) };
@@ -133,6 +143,11 @@ export function mapNativeToShadow(name: string, args: Record<string, unknown>): 
 		case "edit_file": {
 			const path = targetPath(a.TargetFile);
 			if (path === null) return null;
+			const hasSingleEdit = pick(a.Target, a.SearchText) !== "" || pick(a.Replacement, a.ReplacementContent) !== "";
+			if (name === "edit_file" && a.Edits !== undefined && (a.Edits !== null || !hasSingleEdit)) {
+				const edits = mapChunks(a.Edits);
+				return edits ? { shadow: "edit", input: { path, edits } } : null;
+			}
 			return {
 				shadow: "edit",
 				input: {
@@ -144,15 +159,8 @@ export function mapNativeToShadow(name: string, args: Record<string, unknown>): 
 		case "multi_replace_file_content": {
 			const path = targetPath(a.TargetFile);
 			if (path === null) return null;
-			const chunks = Array.isArray(a.ReplacementChunks) ? a.ReplacementChunks : [];
-			const edits = chunks.map((c) => {
-				const chunk = (c ?? {}) as Record<string, unknown>;
-				return { oldText: pick(chunk.Target, chunk.SearchText), newText: pick(chunk.Replacement, chunk.ReplacementContent) };
-			});
-			// Fail closed: a path with no resolvable chunk is a shadow edit
-			// carrying no change information - deny instead of parking it.
-			if (edits.length === 0 || edits.every((e) => e.oldText === "" && e.newText === "")) return null;
-			return { shadow: "edit", input: { path, edits } };
+			const edits = mapChunks(a.ReplacementChunks);
+			return edits ? { shadow: "edit", input: { path, edits } } : null;
 		}
 		default:
 			return null;
