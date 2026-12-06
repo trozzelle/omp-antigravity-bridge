@@ -4,10 +4,22 @@ import os from "node:os";
 import path from "node:path";
 import { describe, test } from "vitest";
 import { normalizeContext, type Api, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import http from "node:http";
+import { spawn } from "node:child_process";
 import { mapNativeToShadow } from "../../src/approval-gate.js";
+import { hookScriptSource } from "../../src/approval-hook.js";
 import type { DriverTurnRequest, StreamDriver, TurnOutcome } from "../../src/driver.js";
 import { ompApprovalToolCall } from "../../src/omp/approval-tool.js";
-import { ToolRoundTrips, createStreamSimple } from "../../src/provider.js";
+import {
+	SYSTEM_PROMPT_PREAMBLE,
+	SYSTEM_PROMPT_UPDATE_PREAMBLE,
+	TOOL_PRIORITY_NOTE,
+	ToolRoundTrips,
+	buildFullPrompt,
+	createStreamSimple,
+	hashSysPrompt,
+	planSystemPrompt,
+} from "../../src/provider.js";
 import { SessionStore } from "../../src/sessions.js";
 describe("agy 1.5.22+ edit_file multi-edit approval mapping", () => {
 	test("maps edit_file Edits arrays (including deletion hunks) onto shadow edit entries", () => {
@@ -298,6 +310,118 @@ describe("agy 1.5.20+ stream-json missing conversation recovery", () => {
 			await runStreamTurn(streamSimple, dir, "three");
 			assert.equal(seen[2]?.conversationId, "conv-live");
 		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("upstream 1.21.0+ mid-session system prompt updates under OMP", () => {
+	test("planSystemPrompt treats OMP reduced-to-empty prompt ('') as a valid baseline and update target", () => {
+		const emptyHash = hashSysPrompt("");
+		const fresh = planSystemPrompt({
+			enabled: true,
+			engineIsAcp: true,
+			current: "",
+			bound: false,
+			storedHash: undefined,
+			storedUpdates: undefined,
+			plain: true,
+		});
+		assert.deepEqual(fresh, { ship: "fresh", capped: false, claimHash: emptyHash, claimUpdates: 0 });
+
+		const unchanged = planSystemPrompt({
+			enabled: true,
+			engineIsAcp: true,
+			current: "",
+			bound: true,
+			storedHash: emptyHash,
+			storedUpdates: 0,
+			plain: true,
+		});
+		assert.equal(unchanged.ship, null);
+
+		const enteredPlan = planSystemPrompt({
+			enabled: true,
+			engineIsAcp: true,
+			current: "Plan mode instructions",
+			bound: true,
+			storedHash: emptyHash,
+			storedUpdates: 0,
+			plain: true,
+		});
+		assert.equal(enteredPlan.ship, "update");
+		assert.equal(enteredPlan.claimUpdates, 1);
+
+		const leftPlan = planSystemPrompt({
+			enabled: true,
+			engineIsAcp: true,
+			current: "",
+			bound: true,
+			storedHash: enteredPlan.claimHash,
+			storedUpdates: 1,
+			plain: true,
+		});
+		assert.equal(leftPlan.ship, "update");
+		assert.equal(leftPlan.claimHash, emptyHash);
+		assert.equal(leftPlan.claimUpdates, 2);
+	});
+
+	test("buildFullPrompt combines sendEmptySystemPrompt and sysPromptUpdate cleanly (including lean mode)", () => {
+		const fresh = buildFullPrompt("", "", "hello", { sendEmptySystemPrompt: true });
+		assert.ok(fresh.startsWith(SYSTEM_PROMPT_PREAMBLE));
+		assert.ok(fresh.includes(TOOL_PRIORITY_NOTE));
+
+		const updated = buildFullPrompt("", "", "hello", { sendEmptySystemPrompt: true, sysPromptUpdate: true });
+		assert.ok(updated.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE));
+		assert.ok(updated.includes(TOOL_PRIORITY_NOTE));
+
+		// Under lean mode (notes empty), a fresh empty prompt ships nothing,
+		// while a mid-session update back to empty still supersedes prior rules
+		// without quadruple newlines.
+		assert.equal(buildFullPrompt("", "", "hello", { lean: true, sendEmptySystemPrompt: true }), "hello");
+		const leanReset = buildFullPrompt("", "", "hello", { lean: true, sendEmptySystemPrompt: true, sysPromptUpdate: true });
+		assert.equal(leanReset, `${SYSTEM_PROMPT_UPDATE_PREAMBLE}\n\n[END SYSTEM PROMPT]\n\n---\n\nhello`);
+	});
+});
+
+describe("agy 1.5.25+ PreToolUse approval hook fail-closed contract", () => {
+	test("wraps script execution in a top-level fail-closed catch and rejects unrecognized decisions", async () => {
+		const server = http.createServer((req, res) => {
+			if (req.method === "POST" && req.url === "/approval") {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ ticket: "t1" }));
+				return;
+			}
+			if (req.method === "GET" && req.url === "/approval/t1") {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ status: "done", decision: "bogus" }));
+				return;
+			}
+			res.writeHead(404).end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const { port } = server.address() as { port: number };
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hook-compat-"));
+		try {
+			const scriptPath = path.join(dir, "hook.js");
+			const src = hookScriptSource({ port, token: "tok", deadlineMs: 5_000 });
+			assert.match(src, /catch\s*\{\s*console\.log\(JSON\.stringify\(\{\s*decision:\s*"deny",\s*reason:\s*"approval gate hook error"/);
+			fs.writeFileSync(scriptPath, src, "utf8");
+			const res = await new Promise<{ status: number | null; stdout: string }>((resolve, reject) => {
+				const child = spawn(process.execPath, [scriptPath], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+				let stdout = "";
+				child.stdout.setEncoding("utf8");
+				child.stdout.on("data", (d: string) => (stdout += d));
+				child.on("error", reject);
+				child.on("close", (status) => resolve({ status, stdout }));
+				child.stdin.end(JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "echo hi" } } }));
+			});
+			assert.equal(res.status, 0);
+			const parsed = JSON.parse(res.stdout.trim()) as { decision?: string; reason?: string };
+			assert.equal(parsed.decision, "deny");
+			assert.match(parsed.reason ?? "", /no decision/);
+		} finally {
+			server.close();
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});

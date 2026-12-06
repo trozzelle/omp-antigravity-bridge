@@ -98,6 +98,9 @@ export interface StageOptions {
 export function hookScriptSource(opts: { port: number; token: string; deadlineMs: number }): string {
 	return `#!/usr/bin/env node
 // Bridge approval hook (generated; do not edit). Polls the pi-antigravity-bridge.
+// agy 1.5.25+ fails open on non-zero exits, thrown errors, invalid JSON, or
+// unrecognized decisions: wrap the whole script and exit 0 with explicit deny.
+try {
 const PORT = ${opts.port};
 const TOKEN = ${JSON.stringify(opts.token)};
 const DEADLINE = Date.now() + ${opts.deadlineMs};
@@ -105,6 +108,7 @@ const DEADLINE = Date.now() + ${opts.deadlineMs};
 // killed by agy's staged timeout soft-passes (V3), so the script itself must
 // always reach a printed deny.
 const POST_TIMEOUT_MS = Math.min(10_000, ${opts.deadlineMs});
+const isDecision = (d) => d === "allow" || d === "deny";
 let body = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) body += chunk;
@@ -118,7 +122,7 @@ try {
 	});
 	const json = await res.json();
 	// Ungated payloads get a terminal decision right on the POST (no park).
-	if (json && typeof json === "object" && typeof json.decision === "string") {
+	if (json && typeof json === "object" && isDecision(json.decision)) {
 		console.log(JSON.stringify(json));
 		process.exit(0);
 	}
@@ -139,7 +143,7 @@ while (Date.now() < DEADLINE) {
 		});
 		const json = await res.json();
 		if (json?.status !== "pending") {
-			if (json && typeof json === "object" && typeof json.decision === "string") {
+			if (json && typeof json === "object" && isDecision(json.decision)) {
 				console.log(JSON.stringify(json));
 			} else {
 				console.log(JSON.stringify({ decision: "deny", reason: "gate returned no decision" }));
@@ -149,6 +153,10 @@ while (Date.now() < DEADLINE) {
 	} catch {}
 }
 console.log(JSON.stringify({ decision: "deny", reason: "approval gate deadline exceeded" }));
+} catch {
+	console.log(JSON.stringify({ decision: "deny", reason: "approval gate hook error" }));
+	process.exit(0);
+}
 `;
 }
 

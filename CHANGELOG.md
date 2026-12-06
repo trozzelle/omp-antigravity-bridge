@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.21.1] - 2026-12-06
+
+### Fixed
+
+- Synchronous `run_command` calls no longer trigger spurious `agy-background-task` wakes 30s after their turn ends, and `/reload`/`/resume` no longer re-sweep their historical task logs (issue #46, reported and first patched by @shiyang07ca): the agy schema forces a positive `WaitMsBeforeAsync` onto foreground runs, so every sync command armed the watcher, and a log already idle with a known `lsof` reading at poll 1 is finished work from a turn that has since ended. The watcher now baselines poll-1 idle liveness-known logs and skips them until their (bytes, mtime) key changes — later growth re-enters the wake path, a one-poll lsof outage drops the skip and fails toward waking, and mixed turns keep waking for genuinely active tasks. The silent-settle path and the empty-view finish path now persist the settled twin entry with empty `taskIds`, so reload recovery can never re-arm those watches. Trade-off: a background task that completes during a `/reload` now stays silent, because the re-armed watcher sees an already-idle log it cannot distinguish from a finished sync command; tasks still running at reload wake as before ([src/background-watch.ts](src/background-watch.ts), [tests/background-watch.test.ts](tests/background-watch.test.ts)).
+
+## [1.21.0] - 2026-12-05
+
+### Added
+
+- ACP conversations now receive mid-session pi system-prompt changes (issue #45, reported by @sevenc-nanashi with a PoC): extensions that rewrite the system prompt inside one pi session (plan-mode switches, context-hook rewrites) ship exactly one update block to the bound agy conversation instead of being ignored until the next fresh conversation. A sha256 of the last delivered prompt plus an update count ride the session record (`systemPromptHash`/`systemPromptUpdates`), so each change delivers once across restarts; claims land only on delivery proof (settle OK or park), a failed update turn re-ships, late strands/resume seeds defer to the next plain turn, a churning prompt (changes every turn) caps at 8 updates per conversation with a single warn and then stays stale like before, and records written before this feature adopt the current prompt as their baseline instead of re-shipping to every existing session. stream-json keeps the fresh-only gate (its carrier is a staged agent file fixed per process; an inline block risks the ~25KB silent drop) and the `/agy system-prompt` copy now says so ([src/provider.ts](src/provider.ts), [src/sessions.ts](src/sessions.ts), [extensions/index.ts](extensions/index.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts), [tests/provider-sync.test.ts](tests/provider-sync.test.ts), [tests/sessions.test.ts](tests/sessions.test.ts)).
+
+## [1.20.2] - 2026-12-05
+
+### Fixed
+
+- ACP `sync` handoff (`AGY_HANDOFF=sync`) now sends the current user request block ahead of the `urn:pi-bridge:history:v1` replay resource in `session/prompt` so large replay histories do not bury the live request (issue #44, reported and first patched by @rochecompaan; digest ordering for `urn:pi-bridge:context-digest` is unchanged, and the history preamble no longer claims the input "follows separately"; wire order is pinned by tests while model-level validation is the reporter's exact-marker runs on one model) ([src/acp/connection.ts](src/acp/connection.ts), [src/acp/history-sync.ts](src/acp/history-sync.ts), [src/history-projection.ts](src/history-projection.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts)).
+
+- agy's quota and auth notices no longer settle as successful replies when the turn also ran thinking or tool calls (issue #43, reported and first patched by @hectormr206): the settle-path guard previously applied to text-only turns only, so a subagent with thinking enabled received `⚠ Individual quota reached. ... Resets in 3h41m42s.` as its final answer and pi provider failover never fired. After thought/tool activity, detection now reclassifies a start-anchored notice (<= 400 chars) emitted after the last non-text activity: quota requires the agy signature ("upgrade your subscription to increase your limits"; Individual and Third-party copies) and settles retryable for failover, while auth additionally requires a vendor reference ("agy" or "Antigravity", because work reports legitimately start with the same auth phrases) and settles fail-fast like all auth errors (login is a human action: no retry loop, no failover); the full settled response backs up the post-activity text when a later activity wiped it. Loose notices after activity, answers that merely discuss quota/auth wording, and the session binding keep their previous behavior ([src/quota-notice.ts](src/quota-notice.ts), [src/auth-state.ts](src/auth-state.ts), [src/provider.ts](src/provider.ts)).
+
 ## [1.20.1] - 2026-12-04
 
 ### Fixed

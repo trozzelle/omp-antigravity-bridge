@@ -4,7 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: preserve OMP's reduced-to-empty system prompt (`""`) through upstream 1.21.0's `planSystemPrompt` and measure mid-session ACP system-prompt update blocks inside the 96,000-byte ACP message budget (provider)
+- omp: wrap the generated `PreToolUse` approval hook script in a top-level fail-closed `try/catch` and accept only `"allow"`/`"deny"` decisions so `agy 1.5.25+` (which fails open on hook execution errors or unrecognized decisions) always receives an exit-0 deny (approval-hook) [upstreamable]
+
+### Dropped (now shipped upstream)
+
+- omp: background-task watcher settled-at-arm ignore (replaced by upstream poll-1 baseline in 1.21.1) (background) [upstreamable]
 
 ## v1.20.1-omp.1 - 2026-12-05
 
