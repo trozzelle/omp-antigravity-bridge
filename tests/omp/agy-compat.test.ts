@@ -7,7 +7,16 @@ import { normalizeContext, type Api, type Model, type SimpleStreamOptions } from
 import { mapNativeToShadow } from "../../src/approval-gate.js";
 import type { DriverTurnRequest, StreamDriver, TurnOutcome } from "../../src/driver.js";
 import { ompApprovalToolCall } from "../../src/omp/approval-tool.js";
-import { ToolRoundTrips, createStreamSimple } from "../../src/provider.js";
+import {
+	SYSTEM_PROMPT_PREAMBLE,
+	SYSTEM_PROMPT_UPDATE_PREAMBLE,
+	TOOL_PRIORITY_NOTE,
+	ToolRoundTrips,
+	buildFullPrompt,
+	createStreamSimple,
+	hashSysPrompt,
+	planSystemPrompt,
+} from "../../src/provider.js";
 import { SessionStore } from "../../src/sessions.js";
 describe("agy 1.5.22+ edit_file multi-edit approval mapping", () => {
 	test("maps edit_file Edits arrays (including deletion hunks) onto shadow edit entries", () => {
@@ -300,5 +309,67 @@ describe("agy 1.5.20+ stream-json missing conversation recovery", () => {
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("upstream 1.21.0+ mid-session system prompt updates under OMP", () => {
+	test("planSystemPrompt treats OMP reduced-to-empty prompt ('') as a valid baseline and update target", () => {
+		const emptyHash = hashSysPrompt("");
+		const fresh = planSystemPrompt({
+			enabled: true,
+			engineIsAcp: true,
+			current: "",
+			bound: false,
+			storedHash: undefined,
+			storedUpdates: undefined,
+			plain: true,
+		});
+		assert.deepEqual(fresh, { ship: "fresh", capped: false, claimHash: emptyHash, claimUpdates: 0 });
+
+		const unchanged = planSystemPrompt({
+			enabled: true,
+			engineIsAcp: true,
+			current: "",
+			bound: true,
+			storedHash: emptyHash,
+			storedUpdates: 0,
+			plain: true,
+		});
+		assert.equal(unchanged.ship, null);
+
+		const enteredPlan = planSystemPrompt({
+			enabled: true,
+			engineIsAcp: true,
+			current: "Plan mode instructions",
+			bound: true,
+			storedHash: emptyHash,
+			storedUpdates: 0,
+			plain: true,
+		});
+		assert.equal(enteredPlan.ship, "update");
+		assert.equal(enteredPlan.claimUpdates, 1);
+
+		const leftPlan = planSystemPrompt({
+			enabled: true,
+			engineIsAcp: true,
+			current: "",
+			bound: true,
+			storedHash: enteredPlan.claimHash,
+			storedUpdates: 1,
+			plain: true,
+		});
+		assert.equal(leftPlan.ship, "update");
+		assert.equal(leftPlan.claimHash, emptyHash);
+		assert.equal(leftPlan.claimUpdates, 2);
+	});
+
+	test("buildFullPrompt combines sendEmptySystemPrompt and sysPromptUpdate cleanly", () => {
+		const fresh = buildFullPrompt("", "", "hello", { sendEmptySystemPrompt: true });
+		assert.ok(fresh.startsWith(SYSTEM_PROMPT_PREAMBLE));
+		assert.ok(fresh.includes(TOOL_PRIORITY_NOTE));
+
+		const updated = buildFullPrompt("", "", "hello", { sendEmptySystemPrompt: true, sysPromptUpdate: true });
+		assert.ok(updated.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE));
+		assert.ok(updated.includes(TOOL_PRIORITY_NOTE));
 	});
 });
