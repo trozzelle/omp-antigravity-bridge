@@ -380,10 +380,10 @@ export function buildFullPrompt(
 ): string {
 	const parts: string[] = [];
 	const notes = toolNotes(options);
-	if (systemPrompt || (options?.sendEmptySystemPrompt && notes.length > 0)) {
+	if (systemPrompt || (options?.sendEmptySystemPrompt && (notes.length > 0 || options?.sysPromptUpdate))) {
 		const preamble = options?.sysPromptUpdate ? SYSTEM_PROMPT_UPDATE_PREAMBLE : SYSTEM_PROMPT_PREAMBLE;
 		const inner = [systemPrompt, notes].filter((p): p is string => Boolean(p)).join("\n\n");
-		parts.push(`${preamble}\n\n${inner}\n\n${SYSTEM_PROMPT_END}`);
+		parts.push(inner.length > 0 ? `${preamble}\n\n${inner}\n\n${SYSTEM_PROMPT_END}` : `${preamble}\n\n${SYSTEM_PROMPT_END}`);
 	}
 	if (digest) {
 		parts.push(`${DIGEST_PREAMBLE}\n\n${digest}`);
@@ -2304,9 +2304,10 @@ async function runTurnDriver(
 	// otherwise preserve whatever the record holds (store.set replaces the
 	// whole record - dropping the fields would silently reset the baseline
 	// and the update count on turns that never read them, e.g. continuations).
-	const sysRecordFields = (delivered: boolean): Pick<AgySession, "systemPromptHash" | "systemPromptUpdates"> => {
-		const hash = delivered && sysPlan?.claimHash !== undefined ? sysPlan.claimHash : existing?.systemPromptHash;
-		const updates = delivered && sysPlan?.claimUpdates !== undefined ? sysPlan.claimUpdates : existing?.systemPromptUpdates;
+	const sysRecordFields = (delivered: boolean, targetConv?: string): Pick<AgySession, "systemPromptHash" | "systemPromptUpdates"> => {
+		const inherit = targetConv === undefined || targetConv === existing?.conversationId;
+		const hash = delivered && sysPlan?.claimHash !== undefined ? sysPlan.claimHash : inherit ? existing?.systemPromptHash : undefined;
+		const updates = delivered && sysPlan?.claimUpdates !== undefined ? sysPlan.claimUpdates : inherit ? existing?.systemPromptUpdates : undefined;
 		return {
 			...(hash !== undefined ? { systemPromptHash: hash } : {}),
 			...(updates !== undefined ? { systemPromptUpdates: updates } : {}),
@@ -2620,7 +2621,7 @@ async function runTurnDriver(
 						// must not leave the never-prompted conversation latched.
 						if (!rotationGuardArmed() && !syncLoadFellBack) {
 							const rec = turn.record();
-							if (rec.conversationId) store.set(key, { ...rec, conversationId: rec.conversationId, ...sysRecordFields(false) });
+							if (rec.conversationId) store.set(key, { ...rec, conversationId: rec.conversationId, ...sysRecordFields(false, rec.conversationId) });
 						}
 					},
 					onSessionLoadFailed: () => {
@@ -2696,7 +2697,10 @@ async function runTurnDriver(
 					existing = null;
 					settleSummaryId = undefined;
 					syncFreshFallback = true;
-				} else if (existing) store.set(key, { ...existing, sync: latchedSync });
+				} else if (existing) {
+					existing = { ...existing, sync: latchedSync };
+					store.set(key, existing);
+				}
 				deps.log?.("sync-budget-fallback", { key, path: "dispatch", latched: true, error: msg }, "warn");
 			}
 		}
@@ -3045,7 +3049,7 @@ async function runTurnDriver(
 				} else if (sysPlan?.ship === "update" && parkedConv === existing.conversationId) {
 					// A park proves the prompt reached the conversation: claim the
 					// update so the continuation settle never re-ships it.
-					store.set(key, { ...existing, conversationId: parkedConv, ...sysRecordFields(true) });
+					store.set(key, { ...existing, conversationId: parkedConv, ...sysRecordFields(true, parkedConv), ...(latchedSync ? { sync: latchedSync } : {}) });
 				}
 			}
 		}
@@ -3326,7 +3330,11 @@ async function runTurnDriver(
 			);
 			const record = settleSync.record();
 			if (record.conversationId && !rotationGuardArmed()) {
-				store.set(key, { ...record, conversationId: record.conversationId, ...sysRecordFields(outcome.status === "OK" && !outcome.aborted) });
+				store.set(key, {
+					...record,
+					conversationId: record.conversationId,
+					...sysRecordFields(syncLoadFellBack || (outcome.status === "OK" && !outcome.aborted), record.conversationId),
+				});
 				// A rebuild shipped the compaction summary as history; the one-shot
 				// latch has no second consumer.
 				if (settleSync.freshConversation) deps.pendingCompactionHandoff?.delete(key);

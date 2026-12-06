@@ -366,7 +366,7 @@ describe("upstream 1.21.0+ mid-session system prompt updates under OMP", () => {
 		assert.equal(leftPlan.claimUpdates, 2);
 	});
 
-	test("buildFullPrompt combines sendEmptySystemPrompt and sysPromptUpdate cleanly", () => {
+	test("buildFullPrompt combines sendEmptySystemPrompt and sysPromptUpdate cleanly (including lean mode)", () => {
 		const fresh = buildFullPrompt("", "", "hello", { sendEmptySystemPrompt: true });
 		assert.ok(fresh.startsWith(SYSTEM_PROMPT_PREAMBLE));
 		assert.ok(fresh.includes(TOOL_PRIORITY_NOTE));
@@ -374,6 +374,13 @@ describe("upstream 1.21.0+ mid-session system prompt updates under OMP", () => {
 		const updated = buildFullPrompt("", "", "hello", { sendEmptySystemPrompt: true, sysPromptUpdate: true });
 		assert.ok(updated.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE));
 		assert.ok(updated.includes(TOOL_PRIORITY_NOTE));
+
+		// Under lean mode (notes empty), a fresh empty prompt ships nothing,
+		// while a mid-session update back to empty still supersedes prior rules
+		// without quadruple newlines.
+		assert.equal(buildFullPrompt("", "", "hello", { lean: true, sendEmptySystemPrompt: true }), "hello");
+		const leanReset = buildFullPrompt("", "", "hello", { lean: true, sendEmptySystemPrompt: true, sysPromptUpdate: true });
+		assert.equal(leanReset, `${SYSTEM_PROMPT_UPDATE_PREAMBLE}\n\n[END SYSTEM PROMPT]\n\n---\n\nhello`);
 	});
 });
 
@@ -396,7 +403,7 @@ describe("agy 1.5.25+ PreToolUse approval hook fail-closed contract", () => {
 		const { port } = server.address() as { port: number };
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hook-compat-"));
 		try {
-			const scriptPath = path.join(dir, "hook.mjs");
+			const scriptPath = path.join(dir, "hook.js");
 			const src = hookScriptSource({ port, token: "tok", deadlineMs: 5_000 });
 			assert.match(src, /catch\s*\{\s*console\.log\(JSON\.stringify\(\{\s*decision:\s*"deny",\s*reason:\s*"approval gate hook error"/);
 			fs.writeFileSync(scriptPath, src, "utf8");
