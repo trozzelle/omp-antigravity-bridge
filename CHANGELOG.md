@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.21.3] - 2026-12-07
+
+### Fixed
+
+- The codemode system-prompt note no longer hard-codes the callable tool list (issue #48 follow-up, same reporter): `CODEMODE_NOTE` shipped lean-off under `bridgeTools: "codemode"` and told the model to call `tools.read, tools.ls, tools.grep, tools.find, tools.edit, tools.write, tools.bash` — a list that lies whenever pi's active set differs, since `ls` is a builtin the default set omits and `ALL_TOOLS` only lists the live one. Reporter-measured cost of one guessed name: one failed script (`TypeError: tools.ls does not exist`) plus a full extra inference over growing context. The note now names no tools: it redirects pi tool work into scripts via `tools.<name>(args)`, teaches the script grammar, and points at the ALL_TOOLS/searchTools/describeTool discovery surface — the same shape as the lean body's no-description fallback from 1.21.2 ([src/provider.ts](src/provider.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts)).
+
+## [1.21.2] - 2026-12-06
+
+### Fixed
+
+- Lean agent codemode bodies no longer invent a callable tool surface (issue #48, reported and first patched by @choisunwoo715-alt, thanks for the PoC patch and the token measurements that drove the final shape): the hard-coded paragraph named the seven pi builtins plus "every extension tool" as script-callable, which fails the moment pi's active set differs — under `codemode.mode: "only"` a script calling an inactive name dies with `TypeError: tools.ls does not exist`, and each failed script costs a full extra inference over growing context. `leanAgentBody` now embeds the bridge catalog's codemode description verbatim (pi builds it where the active tool set is known, so it is the only truthful surface) plus one behavioral line: batch steps into one script, compute and filter inside it, return only what the answer needs. Without a description the fallback teaches the script grammar and the ALL_TOOLS/searchTools/describeTool discovery path and still names no tools. Trade-off: the static description carries no per-tool call shapes, so a guessed argument can still cost one pi-side describeTool lookup or a failed script where pi's full per-request description would have prevented it ([src/lean-agent.ts](src/lean-agent.ts), [tests/lean-agent.test.ts](tests/lean-agent.test.ts)).
+
 ## [1.21.1] - 2026-12-06
 
 ### Fixed
