@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: opt non-lean ACP sessions into `_meta.antigravity.eagerMcpServers` on `session/new` and `session/load` so `agy 1.5.26+` (which switched client-configured MCP servers to lazy `call_mcp_tool` loading by default) keeps `pi-bridge` tools declared directly while preserving `call_mcp_tool` in lean-agent mode (acp) [upstreamable]
 
 ## v1.21.1-omp.1 - 2026-12-06
 

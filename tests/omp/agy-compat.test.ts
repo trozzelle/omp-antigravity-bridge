@@ -8,6 +8,7 @@ import http from "node:http";
 import { spawn } from "node:child_process";
 import { mapNativeToShadow } from "../../src/approval-gate.js";
 import { hookScriptSource } from "../../src/approval-hook.js";
+import { AcpConnection } from "../../src/acp/connection.js";
 import type { DriverTurnRequest, StreamDriver, TurnOutcome } from "../../src/driver.js";
 import { ompApprovalToolCall } from "../../src/omp/approval-tool.js";
 import {
@@ -422,6 +423,102 @@ describe("agy 1.5.25+ PreToolUse approval hook fail-closed contract", () => {
 			assert.match(parsed.reason ?? "", /no decision/);
 		} finally {
 			server.close();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("agy 1.5.26+ ACP eager MCP server opt-in", () => {
+	const fakeServer = path.resolve(process.cwd(), "tests/helpers/fake-acp-server.mjs");
+
+	function readLoggedRequests(logPath: string): Array<{ method?: string; params?: Record<string, unknown> }> {
+		if (!fs.existsSync(logPath)) return [];
+		return fs
+			.readFileSync(logPath, "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as { method?: string; params?: Record<string, unknown> });
+	}
+
+	test("sends _meta.antigravity.eagerMcpServers on session/new and session/load for default ACP sessions", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-eager-mcp-"));
+		const logPath = path.join(dir, "acp.jsonl");
+		const conn = new AcpConnection({
+			cwd: dir,
+			bin: process.execPath,
+			binArgs: [fakeServer],
+			extraEnv: { ACP_FAKE_SCENARIO: "happy", ACP_FAKE_LOG: logPath },
+			log: () => {},
+			onUpdate: () => {},
+			onExit: () => {},
+			mcpServers: () => [
+				{ name: "pi-bridge", type: "http", url: "http://127.0.0.1:43210/mcp", headers: [] },
+			],
+		});
+		try {
+			await conn.start();
+			const created = await conn.newSession(dir);
+			await conn.loadSession(created.sessionId, dir);
+			const reqs = readLoggedRequests(logPath);
+			const newReq = reqs.find((r) => r.method === "session/new");
+			const loadReq = reqs.find((r) => r.method === "session/load");
+			assert.deepEqual(newReq?.params?._meta, { antigravity: { eagerMcpServers: ["pi-bridge"] } });
+			assert.deepEqual(loadReq?.params?._meta, { antigravity: { eagerMcpServers: ["pi-bridge"] } });
+		} finally {
+			conn.kill();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("omits _meta when leanAgent is enabled or mcpServers is empty", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-eager-mcp-omit-"));
+		const leanLog = path.join(dir, "lean.jsonl");
+		const emptyLog = path.join(dir, "empty.jsonl");
+		const fakeGemini = path.join(dir, "gemini-home");
+		fs.mkdirSync(path.join(fakeGemini, "config"), { recursive: true });
+		fs.writeFileSync(path.join(fakeGemini, "config", "mcp_config.json"), '{"mcpServers":{}}');
+
+		const leanConn = new AcpConnection({
+			cwd: dir,
+			bin: process.execPath,
+			binArgs: [fakeServer],
+			isolateHome: { geminiHome: fakeGemini, parentDir: dir },
+			leanAgent: { name: "pi-bridge-lean", body: "lean body" },
+			extraEnv: { ACP_FAKE_SCENARIO: "happy", ACP_FAKE_LOG: leanLog },
+			log: () => {},
+			onUpdate: () => {},
+			onExit: () => {},
+			mcpServers: () => [
+				{ name: "pi-bridge", type: "http", url: "http://127.0.0.1:43210/mcp", headers: [] },
+			],
+		});
+		const emptyConn = new AcpConnection({
+			cwd: dir,
+			bin: process.execPath,
+			binArgs: [fakeServer],
+			extraEnv: { ACP_FAKE_SCENARIO: "happy", ACP_FAKE_LOG: emptyLog },
+			log: () => {},
+			onUpdate: () => {},
+			onExit: () => {},
+			mcpServers: () => [],
+		});
+		try {
+			await leanConn.start();
+			const s1 = await leanConn.newSession(dir);
+			await leanConn.loadSession(s1.sessionId, dir);
+			for (const req of readLoggedRequests(leanLog).filter((r) => r.method === "session/new" || r.method === "session/load")) {
+				assert.equal("_meta" in (req.params ?? {}), false);
+			}
+
+			await emptyConn.start();
+			const s2 = await emptyConn.newSession(dir);
+			await emptyConn.loadSession(s2.sessionId, dir);
+			for (const req of readLoggedRequests(emptyLog).filter((r) => r.method === "session/new" || r.method === "session/load")) {
+				assert.equal("_meta" in (req.params ?? {}), false);
+			}
+		} finally {
+			leanConn.kill();
+			emptyConn.kill();
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});
