@@ -322,9 +322,11 @@ export class AcpConnection {
 	}
 
 	async newSession(cwd: string): Promise<AcpSessionInfo> {
+		const mcpServers = this.#mcpServers();
+		const _meta = this.#sessionMeta(mcpServers);
 		const result = (await this.guarded(
 			"session/new",
-			{ cwd, mcpServers: this.#mcpServers() },
+			{ cwd, mcpServers, ...(_meta ? { _meta } : {}) },
 			this.#sessionOpTimeoutMs(),
 		)) as Record<string, unknown>;
 		const sessionId = result.sessionId;
@@ -358,9 +360,11 @@ export class AcpConnection {
 		try {
 			// History replay arrives as notifications BEFORE this resolves; the
 			// suppression flag drops it (never live text).
+			const mcpServers = this.#mcpServers();
+			const _meta = this.#sessionMeta(mcpServers);
 			const result = (await this.request(
 				"session/load",
-				{ sessionId, cwd, mcpServers: this.#mcpServers() },
+				{ sessionId, cwd, mcpServers, ...(_meta ? { _meta } : {}) },
 				this.#sessionOpTimeoutMs(),
 			)) as Record<string, unknown> | undefined;
 			this.lastConfigOptions = result?.configOptions;
@@ -575,6 +579,16 @@ export class AcpConnection {
 		} catch {
 			return [];
 		}
+	}
+
+	/** Opt client-configured bridge MCP servers into eager tool declarations
+	 *  on agy 1.5.26+, which loads client MCP servers lazily by default.
+	 *  Skipped under leanAgent, where the agent body uses call_mcp_tool and
+	 *  eager-loading all MCP tools removes call_mcp_tool from the model. */
+	#sessionMeta(mcpServers: readonly AcpMcpServer[]): Record<string, unknown> | undefined {
+		if (this.#opts.leanAgent || mcpServers.length === 0) return undefined;
+		const names = mcpServers.map((s) => s.name).filter(Boolean);
+		return names.length > 0 ? { antigravity: { eagerMcpServers: names } } : undefined;
 	}
 
 	#write(frame: string): void {
