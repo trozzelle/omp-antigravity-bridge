@@ -18,6 +18,7 @@
 // is no toolUse stopReason and no tool-result delivery path back to pi.
 
 import {
+	calculateCost,
 	createAssistantMessageEventStream,
 	type AssistantMessage,
 	type AssistantMessageEventStream,
@@ -45,6 +46,7 @@ import type { SessionSyncState } from "./history-sync.js";
 import { SessionStore, type AgySession } from "./sessions.js";
 import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
 import { authErrorMessage, detectAuthNotice, detectStrictAuthNotice, isAuthErrorMessage } from "./auth-state.js";
+import { detectExecutorNotice, executorErrorMessage } from "./executor-notice.js";
 import { redactText } from "./redact.js";
 import { DEFAULT_ACP_DIGEST_MAX_CHARS, loadConfig } from "./config.js";
 import { GATE_MARKER, mapNativeToShadow, stripMarkerFields } from "./approval-gate.js";
@@ -119,8 +121,9 @@ const sysCapWarned = new Set<string>();
  *  falls back to the anchor rule. */
 const steerCursors = new Map<string, { dispatchedAt: number; deliveredThrough: number }>();
 
-/** Zero-usage helper. agy doesn't expose token counts; pi's cost math gets
- *  zeros (we're not billing through this provider). */
+/** Zero-usage helper: the starting usage of every turn. Token counts arrive
+ *  later from agy's usage frames and the model's `cost` prices them on landing
+ *  (e.g. pi's `modelOverrides.<id>.cost`); a zero-priced model stays zero. */
 function zeroUsage(): Usage {
 	return {
 		input: 0,
@@ -788,6 +791,7 @@ export interface BlockState {
 	textIdx: number | null;
 	thinkingIdx: number | null;
 	started: boolean;
+	model: Model<Api>;
 }
 
 export interface NativeDisplayEvent {
@@ -1886,6 +1890,7 @@ export function consumeActivity(
 			return "continue";
 		case "usage":
 			toPiUsage(activity.usage, partial.usage);
+			calculateCost(blocks.model, partial.usage);
 			return "continue";
 		case "tool_start":
 			// Transient status while Antigravity executes; no Pi tool call or
@@ -2030,7 +2035,7 @@ async function runTurnDriver(
 	deps: DriverDeps,
 ): Promise<void> {
 	const partial = newAssistant(model);
-	const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false };
+	const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
 
 	const cwd = (options as { cwd?: string } | undefined)?.cwd ?? process.cwd();
 	const key = sessionKey(options, cwd, deps.engine, deps.leanAgent === true);
@@ -3156,6 +3161,18 @@ async function runTurnDriver(
 			finalize(stream, blocks, "error", authErrorMessage());
 			return;
 		}
+		// Same strand: a transient agy executor/backend failure settles as ⚠
+		// notice text with end_turn instead of a driver error (issue #50), so
+		// unattended sessions would publish the error line as a successful reply.
+		// The start-anchored shape never occurs in real prose, so one gate covers
+		// text-only and post-activity turns. Known limits: the early return skips
+		// the background-watch arm (same as quota/auth), and pi's retry re-prompts
+		// the bound conversation, so a post-tool failure can redo side effects.
+		if (detectExecutorNotice(tailText) || detectExecutorNotice(outcome.response)) {
+			deps.log?.("turn-error", { reason: "backend-notice", notice: (outcome.response || tailText).trim().slice(0, 200) }, "error");
+			finalize(stream, blocks, "error", executorErrorMessage());
+			return;
+		}
 	}
 	// Gap closer: the result landed while the turn was still live (reentry
 	// above), the turn ended, and the model never polled. Same strand, same
@@ -3420,6 +3437,9 @@ async function runTurnDriver(
 	// the window. Clamp before emitting stop so pi-ai's isContextOverflow()
 	// Case 2 does not trigger a phantom overflow compaction on a healthy turn.
 	clampOverflowUsage(blocks.partial.usage, model.contextWindow);
+	// The clamp rescaled the counts; the price must stay derivable from the
+	// emitted usage, not the raw billing sums.
+	calculateCost(blocks.model, blocks.partial.usage);
 	stampContextTokens(blocks.partial.usage);
 	finalize(stream, blocks, "stop");
 }
@@ -3465,7 +3485,7 @@ export function createStreamSimple(
 				);
 			}
 			const partial = newAssistant(model);
-			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false };
+			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
 			finalize(stream, blocks, "stop");
 			return stream;
 		}
@@ -3487,7 +3507,7 @@ export function createStreamSimple(
 		// write-capable, so refuse visibly instead of running false safety.
 		if (config.readOnly || config.mode === "plan") {
 			const partial = newAssistant(model);
-			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false };
+			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
 			if (config.readOnly) {
 				deps.log?.("turn-error", { reason: "readonly-refused" }, "warn");
 				finalize(
@@ -3510,7 +3530,7 @@ export function createStreamSimple(
 		const gateMissing = deps.gateUnavailable?.();
 		if (gateMissing) {
 			const partial = newAssistant(model);
-			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false };
+			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
 			deps.log?.("turn-error", { reason: "approval-gate-unavailable" }, "warn");
 			finalize(
 				stream,
@@ -3547,7 +3567,7 @@ export function createStreamSimple(
 			// Miswired extension: no driver means no engine. Fail the turn visibly
 			// instead of silently producing an empty assistant message.
 			const partial = newAssistant(model);
-			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false };
+			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
 			deps.log?.("turn-error", { reason: "driver-not-configured" }, "warn");
 			finalize(stream, blocks, "error", "antigravity driver not configured");
 		}
