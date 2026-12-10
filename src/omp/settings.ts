@@ -51,7 +51,5 @@ export function applySettingsChange(pending: PendingConfig, id: string, newValue
 		pending.acp = { ...pending.acp, sessionRetryOnTimeout: newValue === "on" };
 	} else if (id === NATIVE_STEPS_ROW_ID) {
 		pending.acp = { ...pending.acp, nativeSteps: toNativeSteps(newValue) };
-	} else if (id === "acp-lean-agent") {
-		pending.acp = { ...pending.acp, leanAgent: newValue === "on" };
 	}
 }

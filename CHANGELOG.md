@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.22.0] - 2026-12-09
+
+### Changed
+
+- Lean agent mode is now opt-in via config file or env only, and the keys are renamed: `acp.leanAgent` → `acp.leanAgentOptIn`, `AGY_ACP_LEAN_AGENT` → `AGY_ACP_LEAN_AGENT_OPT_IN`. A tools-minimal custom agent sits in a gray area of the Antigravity Additional Terms §6 (modifying/repurposing the harness vs the permitted custom-agent and ACP carve-outs), so enablement is a deliberate hand edit of config.json (or the env var). The retired names are never migrated and never read: an install that had lean on before the rename starts with lean off, gets a config warning pointing at the new names on every load (only a truthy retired value warns, so the `leanAgent: false` that every 1.21.x save persisted stays silent), and re-enables only by editing the file again; the next unrelated save drops the retired key, removing the warning with it. Runtime behavior is unchanged. Parse, round-trip, retired-name, and warning-summary coverage in [tests/acp-config.test.ts](tests/acp-config.test.ts) and [tests/config.test.ts](tests/config.test.ts), surface contract in [tests/lean-config-only.test.ts](tests/lean-config-only.test.ts) ([src/config.ts](src/config.ts)). The README gains a dedicated Lean agent section under the Terms of Service notice covering mechanics, enablement, the §6 gray area (replacement of agy's default components, the token-footprint telemetry signature), risks, and the at-your-own-risk disclaimer ([README.md](README.md)).
+
+### Removed
+
+- Every lean agent UI surface: the `/agy lean on|off` subcommand, the settings picker row, the settings status row, the picker-close toast entry, and both usage-string mentions ([extensions/index.ts](extensions/index.ts), [tests/lean-config-only.test.ts](tests/lean-config-only.test.ts)).
+
+## [1.21.6] - 2026-12-09
+
+### Fixed
+
+- One-shot agy subcommand spawns no longer share pi's controlling terminal (issue #51, reported by @atztao with the verified PoC): `agy models`/`usage`/`--version`, the `--gemini_dir` probe and the one-shot web delegate spawned without `detached`, so agy's embedded termenv/lipgloss opened pi's own tty and wrote OSC 11 background-color and DA queries; the terminal's reply raced pi's reader and the leftover bytes (`ESC]11;rgb:…` plus a trailing BEL) leaked into pi's stdin — prompt-editor garbage, autocomplete triggers, and the BEL reading as Ctrl+G, launching the external editor and leaving `/tmp/pi-editor-*` dirs. All five sites now spawn detached on POSIX (setsid drops the controlling tty; the reporter measured `tty_written` empty in that state), every kill path (output cap, watchdog, abort/timeout, final sweep) reaches the child's whole process group through a shared `killAgyTree` helper, and web-run `stop()` gains the driver's SIGTERM→750ms→SIGKILL escalation so a SIGTERM-ignoring agent can no longer hang the run promise forever. win32 keeps its attached semantics (`windowsHide` conhost avoidance unchanged, issue #42); the accepted trade-off is that a terminal Ctrl-C no longer reaches these children, the same one the turn driver already makes ([src/agy-spawn.ts](src/agy-spawn.ts), [src/models.ts](src/models.ts), [src/agy-version.ts](src/agy-version.ts), [src/web-tools.ts](src/web-tools.ts), [tests/tty-detach.test.ts](tests/tty-detach.test.ts)).
+
+## [1.21.5] - 2026-12-09
+
+### Fixed
+
+- Transient agy executor/backend failures no longer settle as successful replies (issue #50): agy can close a turn `end_turn` and stream the failure as ⚠ notice text (`⚠ NOT_FOUND (code 404): Requested entity was not found.`, `⚠ agent executor error: ... Service Unavailable`), which the OK-settle guard previously published verbatim, so pi's built-in retry and provider failover never fired on unattended sessions. The guard now reclassifies notice-shaped responses (start-anchored `⚠ agent executor error:` or `⚠ STATUS (code NNN)`, 500-char cap, checked after the quota and auth gates on the post-activity tail and the full response alike) into a retryable pi error. The constant errorMessage carries the retryable marker itself because pi-ai's `isRetryableAssistantError` has no 404/NOT_FOUND rule, and the raw notice is never echoed since its text can carry pi-ai fail-fast markers; a true permanent status burns pi's retry budget and then fails visibly (accepted trade-off) ([src/executor-notice.ts](src/executor-notice.ts), [src/provider.ts](src/provider.ts), [tests/executor-notice.test.ts](tests/executor-notice.test.ts), [tests/provider-quota.test.ts](tests/provider-quota.test.ts)).
+
+## [1.21.4] - 2026-12-08
+
+### Fixed
+
+- Assistant messages now carry a real `usage.cost` (issue #49, reported and first patched by @hectormr206): the bridge always emitted zeros, so a model price set through pi's `modelOverrides.<id>.cost` in `models.json` never showed and every Antigravity turn listed at `$0.000` while other providers priced fine. Each usage frame now prices its token counts with pi-ai's `calculateCost` (exported since pi-ai 1.5.1, the exact pin of the pi-coding-agent 1.5.1 floor), and settle re-prices once more so the cost stays derivable from the emitted counts after `clampOverflowUsage` rescales a multi-inference billing sum (issue #20). The shipped catalog price stays all zeros, so nothing changes without an override; token counts, estimates and the overflow clamp are untouched, and error turns that report tokens are priced like any other frame — the reporter offered skipping them, but the tokens are spent either way ([src/provider.ts](src/provider.ts), [src/stream-events.ts](src/stream-events.ts), [tests/provider-usage-cost.test.ts](tests/provider-usage-cost.test.ts)).
+
 ## [1.21.3] - 2026-12-07
 
 ### Fixed

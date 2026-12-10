@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "vitest";
-import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { TurnDiffContext } from "../../src/diff-render.js";
 import { consumeActivity, type BlockState, type NativeEventSink } from "../../src/provider.js";
 
@@ -20,7 +20,12 @@ function newBlocks(): BlockState {
 		stopReason: "stop",
 		timestamp: Date.now(),
 	};
-	return { partial, textIdx: null, thinkingIdx: null, started: false };
+	const model: Model<Api> = {
+		id: "gemini-flash", name: "Gemini Flash", api: "agy-bridge", provider: "antigravity",
+		baseUrl: "local://antigravity", reasoning: true, input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 65_536,
+	};
+	return { partial, textIdx: null, thinkingIdx: null, started: false, model };
 }
 
 function runner(sink: NativeEventSink) {

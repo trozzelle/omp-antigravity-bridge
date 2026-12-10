@@ -1,4 +1,4 @@
-import { createAssistantMessageEventStream, type AssistantMessageEvent } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type Api, type AssistantMessageEvent, type Model } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { TurnDiffContext, createExecGitOps } from "../../src/diff-render.js";
 import { StreamDriver, type DriverActivity } from "../../src/driver.js";
@@ -26,6 +26,11 @@ function newBlocks(): BlockState {
 		textIdx: null,
 		thinkingIdx: null,
 		started: true,
+		model: {
+			id: "gemini-3.7-flash-medium", name: "Gemini 3.7 Flash", api: "agy-bridge", provider: "antigravity",
+			baseUrl: "local://antigravity", reasoning: true, input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 65_536,
+		} satisfies Model<Api>,
 	};
 }
 

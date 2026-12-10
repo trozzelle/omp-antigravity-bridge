@@ -764,17 +764,18 @@ export async function registerAskAntigravityTool(
 			}
 			return textRows(text);
 		},
-		renderResult(result, { expanded, isPartial }, theme, context) {
+		renderResult(result, options, theme, context) {
+			const { expanded, isPartial } = options;
+			const cancelled = Boolean((options as { cancelled?: boolean }).cancelled);
 			const d = result.details as AgyDetails | undefined;
-			if (isPartial) {
+			if (isPartial && !cancelled) {
 				const status = result.content[0]?.type === "text" ? result.content[0].text : "working...";
 				return textRows(theme.fg("success", "◉ AskAntigravity ") + theme.fg("muted", status));
 			}
 
 			const body = result.content[0]?.type === "text" ? result.content[0].text : "";
 			const errored =
-			!!d?.refused || d?.exitCode !== 0 || !!d?.aborted || !!d?.timedOut || !!d?.empty;
-
+				cancelled || !!d?.refused || d?.exitCode !== 0 || !!d?.aborted || !!d?.timedOut || !!d?.empty;
 			let text = errored
 				? theme.fg("error", "✗ AskAntigravity error")
 				: theme.fg("success", "✓ AskAntigravity");
@@ -794,7 +795,11 @@ export async function registerAskAntigravityTool(
 				const lines = truncated.split("\n").slice(0, PREVIEW_MAX_LINES);
 				if (lines.length) text += `\n${theme.fg("toolOutput", lines.join("\n"))}`;
 				if (body.length > PREVIEW_MAX_CHARS || body.split("\n").length > PREVIEW_MAX_LINES) {
-					text += `\n${theme.fg("dim", `… (${context.keyHint("app.tools.expand", "to expand")})`)}`;
+					const expandHint =
+						typeof (context as { keyHint?: unknown } | undefined)?.keyHint === "function"
+							? context.keyHint("app.tools.expand", "to expand")
+							: "Ctrl+O to expand";
+					text += `\n${theme.fg("dim", `… (${expandHint})`)}`;
 				}
 			}
 			return textRows(text);

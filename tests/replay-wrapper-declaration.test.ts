@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall, type Tool } from "@earendil-works/pi-ai";
-import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import {
 	createAgentSession,
 	createCodemodeExtension,
@@ -41,7 +41,7 @@ type Extension = (pi: ExtensionAPI) => void;
 async function runReplayTurn(
 	extensions: Extension[],
 	activate: string[] = [],
-): Promise<{ declared: Tool[][]; results: Array<{ name: string; isError: boolean }> }> {
+): Promise<{ declared: Tool[][]; systemPrompts: string[]; results: Array<{ name: string; isError: boolean }> }> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-wrapper-"));
 	const agentDir = path.join(dir, "agent");
 	const home = path.join(dir, "home");
@@ -61,16 +61,19 @@ async function runReplayTurn(
 	process.chdir(dir);
 
 	const declared: Tool[][] = [];
+	const systemPrompts: string[] = [];
 	const faux = createFauxCore({ provider: "faux", api: "faux-api", models: [{ id: "m" }] });
 	faux.setResponses([
 		(ctx) => {
 			declared.push(getCurrentTools(ctx.messages));
+			systemPrompts.push(getCurrentSystemPrompt(ctx.messages) ?? "");
 			return fauxAssistantMessage(fauxToolCall("antigravity", { tool: "write_to_file", key: "k1" }), {
 				stopReason: "toolUse",
 			});
 		},
 		(ctx) => {
 			declared.push(getCurrentTools(ctx.messages));
+			systemPrompts.push(getCurrentSystemPrompt(ctx.messages) ?? "");
 			return fauxAssistantMessage("done");
 		},
 	]);
@@ -138,10 +141,10 @@ async function runReplayTurn(
 		}
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
-	return { declared, results };
+	return { declared, systemPrompts, results };
 }
 
-function assertWrapperUnseen(declared: Tool[][]): void {
+function assertWrapperUnseen(declared: Tool[][], systemPrompts: string[]): void {
 	assert.equal(declared.length, 2);
 	for (const tools of declared) {
 		const names = tools.map((t) => t.name);
@@ -150,20 +153,25 @@ function assertWrapperUnseen(declared: Tool[][]): void {
 			assert.ok(!tool.description.includes("Do not fabricate"), `${tool.name} describes the wrapper`);
 		}
 	}
+	for (const prompt of systemPrompts) {
+		assert.ok(!prompt.includes("Do not fabricate"), "system prompt describes the wrapper");
+	}
 }
 
 test("replay wrapper: executes provider calls without being declared to the model", { timeout: 30000 }, async () => {
-	const { declared, results } = await runReplayTurn([]);
-	assertWrapperUnseen(declared);
+	const { declared, systemPrompts, results } = await runReplayTurn([]);
+	assertWrapperUnseen(declared, systemPrompts);
 	assert.ok(declared[0].some((t) => t.name === "read"), "other tools stay declared");
 	assert.deepEqual(results, [{ name: "antigravity", isError: false }]);
 });
 
 test("replay wrapper: stays out of codemode's catalog in only mode", { timeout: 30000 }, async () => {
-	const { declared, results } = await runReplayTurn([createCodemodeExtension({ mode: "only" })], ["codemode"]);
-	assertWrapperUnseen(declared);
+	const { declared, systemPrompts, results } = await runReplayTurn([createCodemodeExtension({ mode: "only" })], ["codemode"]);
+	assertWrapperUnseen(declared, systemPrompts);
 	const codemode = declared[0].find((t) => t.name === "codemode");
 	assert.ok(codemode, "codemode declared");
-	assert.ok(codemode.description.includes("### `read`"), "codemode lists other callable tools");
+	// pi 1.9+ places codemode's tool catalog in the system prompt's codemode section; earlier pi 1.x put it in codemode.description.
+	const catalog = `${codemode.description}\n${systemPrompts[0] ?? ""}`;
+	assert.ok(catalog.includes("### `read`"), "codemode lists other callable tools");
 	assert.deepEqual(results, [{ name: "antigravity", isError: false }]);
 });

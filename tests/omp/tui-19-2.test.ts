@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerAskAntigravityTool } from "../../src/ask-tool.js";
 import { showArtifactsBrowser } from "../../src/artifacts-ui.js";
 import type { AgyArtifact } from "../../src/artifacts.js";
 import { showTasksBrowser } from "../../src/tasks-ui.js";
@@ -282,5 +283,65 @@ describe("pi overlays", () => {
 		});
 		(view() as { handleInput(data: string): void }).handleInput("r");
 		await expect(pending).resolves.toEqual({ type: "rescan" });
+	});
+});
+
+describe("AskAntigravity renderResult on OMP tool cards", () => {
+	function captureAskTool() {
+		let registered: {
+			renderResult?: (
+				result: { content: Array<{ type: "text"; text: string }>; details?: unknown },
+				options: { expanded: boolean; isPartial: boolean; cancelled?: boolean },
+				theme: { fg: (c: string, t: string) => string; bold: (t: string) => string },
+				contextOrArgs?: unknown,
+			) => { render(width: number): string[] };
+		} | undefined;
+		const pi = {
+			registerTool: (def: typeof registered) => {
+				registered = def;
+			},
+			registerCommand: () => {},
+			on: () => {},
+		};
+		registerAskAntigravityTool(pi as never, [], () => {});
+		if (!registered?.renderResult) throw new Error("AskAntigravity renderResult was not registered");
+		return registered.renderResult;
+	}
+
+	const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+
+	it("renders collapsed multi-line results when OMP passes tool args instead of pi context", () => {
+		const renderResult = captureAskTool();
+		const longBody = Array.from({ length: 8 }, (_, i) => `line ${i + 1}`).join("\n");
+		const view = renderResult(
+			{
+				content: [{ type: "text", text: longBody }],
+				details: { exitCode: 0, model: "gemini-4-hydrogen", thinking: "medium", durationMs: 1200 },
+			},
+			{ expanded: false, isPartial: false },
+			theme,
+			{ prompt: "hello" },
+		);
+		const rendered = view.render(120).join("\n");
+		expect(rendered).toContain("✓ AskAntigravity");
+		expect(rendered).toContain("line 1");
+		expect(rendered).toContain("Ctrl+O to expand");
+	});
+
+	it("renders cancelled results as stopped error cards even if isPartial or exitCode=0", () => {
+		const renderResult = captureAskTool();
+		const view = renderResult(
+			{
+				content: [{ type: "text", text: "still running..." }],
+				details: { exitCode: 0, model: "gemini-4-hydrogen" },
+			},
+			{ expanded: false, isPartial: true, cancelled: true },
+			theme,
+			{ prompt: "hello" },
+		);
+		const rendered = view.render(120).join("\n");
+		expect(rendered).toContain("✗ AskAntigravity error");
+		expect(rendered).not.toContain("◉");
+		expect(rendered).not.toContain("✓");
 	});
 });

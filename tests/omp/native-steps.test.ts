@@ -123,7 +123,7 @@ describe("acp.nativeSteps config", () => {
 
 	test("pi always draws cards, whatever the config holds", () => {
 		__setHostForTests("pi");
-		assert.equal(nativeStepMode({ acp: { usageEstimate: "estimate", sessionTimeoutMs: 20000, sessionRetryOnTimeout: false, digestMaxChars: 24_000, leanAgent: false, nativeSteps: "inline" } }), "cards");
+		assert.equal(nativeStepMode({ acp: { usageEstimate: "estimate", sessionTimeoutMs: 20000, sessionRetryOnTimeout: false, digestMaxChars: 24_000, leanAgentOptIn: false, nativeSteps: "inline" } }), "cards");
 		__setHostForTests("omp");
 		assert.equal(nativeStepMode(loadConfig(cfg)), "inline");
 	});
