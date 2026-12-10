@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { TurnDiffContext } from "../../../src/diff-render.js";
 import { consumeActivity, type BlockState, type NativeDisplayEvent } from "../../../src/provider.js";
 
@@ -22,7 +22,12 @@ const partial: AssistantMessage = {
 	stopReason: "stop",
 	timestamp: Date.now(),
 };
-const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false };
+const model: Model<Api> = {
+	id: "gemini-flash", name: "Gemini Flash", api: "agy-bridge", provider: "antigravity",
+	baseUrl: "local://antigravity", reasoning: true, input: ["text"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 65_536,
+};
+const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
 const stream = createAssistantMessageEventStream();
 const diffCtx = new TurnDiffContext({ toplevel: () => null, showHead: () => null });
 const events: NativeDisplayEvent[] = [];

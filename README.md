@@ -115,7 +115,7 @@ Without the gate, agy runs commands without asking, like every other tool in a y
 | `digest`: send OMP-side context agy hasn't seen | `on` | `/agy digest on\|off` | `AGY_DIGEST` |
 | `systemPrompt`: send your context files, skills list and appended system prompt to new agy conversations; on ACP, mid-session changes ship as update blocks | `on` | `/agy system-prompt on\|off` | `AGY_SYSTEM_PROMPT` |
 | `acp.nativeSteps`: show agy's own tool steps (ACP) as `inline` trace lines in the reply's thinking, or as `cards` that OMP draws below the finished reply | `inline` | `/agy steps inline\|cards` | `AGY_NATIVE_STEPS` |
-| `acp.leanAgent`: run ACP with a staged lean agent (bridge MCP tools only, no native agy tools; restart to apply) | `off` | `/agy lean on\|off` | `AGY_ACP_LEAN_AGENT` |
+| `acp.leanAgentOptIn`: run ACP with a staged lean agent (bridge MCP tools only, no native agy tools; config/env opt-in only, restart to apply) | `off` | | `AGY_ACP_LEAN_AGENT_OPT_IN` |
 | `acp.digestMaxChars`: max characters for ACP context digests (`4000`–`120000`, clamped to the 96,000-byte ACP message budget) | `24000` | | `AGY_ACP_DIGEST_MAX_CHARS` |
 | `readOnly`: refuse every turn | `off` | `/agy readonly on\|off` | `AGY_READONLY` |
 | `skipPermissions`: auto-approve agy's own permission prompts (needed headless) | `on` | `/agy permissions on\|off` | `AGY_SKIP_PERMISSIONS` |

@@ -1,4 +1,4 @@
-import { createAssistantMessageEventStream, type AssistantMessageEvent } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type Api, type AssistantMessageEvent, type Model } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { TurnDiffContext } from "../../src/diff-render.js";
 import type { DriverActivity } from "../../src/driver-types.js";
@@ -28,6 +28,11 @@ function newBlocks(): BlockState {
 		textIdx: null,
 		thinkingIdx: null,
 		started: true,
+		model: {
+			id: "gemini-4-neon", name: "Gemini 4 Neon", api: "agy-bridge", provider: "antigravity",
+			baseUrl: "local://antigravity", reasoning: true, input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 65_536,
+		} satisfies Model<Api>,
 	};
 }
 

@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: adapt OMP settings, README, and test fixtures to upstream 1.21.4–1.22.0 (`acp.leanAgentOptIn` config/env-only opt-in and `BlockState.model` cost pricing) (settings, docs, tests)
 
 ## v1.21.3-omp.1 - 2026-12-08
 
