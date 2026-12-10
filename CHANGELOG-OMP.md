@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.22.0-omp.1 - 2026-12-10
+
+Upstream base: 1.22.0.
+
 - omp: adapt OMP settings, README, and test fixtures to upstream 1.21.4–1.22.0 (`acp.leanAgentOptIn` config/env-only opt-in and `BlockState.model` cost pricing) (settings, docs, tests)
 - omp: guard `AskAntigravity` `renderResult` against OMP passing tool `args` (without `keyHint`) as the fourth parameter and honor OMP 19.4.10's `cancelled` render option so collapsed cards render instead of falling back and cancelled cards stop spinning (ask-tool) [upstreamable]
 - omp: check both `codemode.description` and the system prompt in `replay-wrapper-declaration.test.ts` so the test stays green on `@earendil-works/pi-coding-agent` 1.9+, which moved codemode's tool catalog into the system prompt (tests) [upstreamable]
