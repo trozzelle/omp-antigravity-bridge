@@ -376,6 +376,10 @@ export function toPiModel(entry: AgyModelEntry, input: Array<"text" | "image"> =
 		// Unverified families get no toggle: --effort support is unknown, so
 		// none is ever sent.
 		reasoning: effortDriven,
+		// pi 1.9 model lists: disambiguates bridge entries from same-id models
+		// of other providers. rank stays unset: nonzero demotes fuzzy picks,
+		// unset keeps the built-in tier.
+		label: "agy bridge",
 		...(effortDriven ? { thinkingLevelMap: thinkingLevelMapFor(entry.efforts!) } : {}),
 		// Input advertising comes from the caller: both engines deliver
 		// user-attached images now.

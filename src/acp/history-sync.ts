@@ -8,17 +8,28 @@
 // persist contract shape.
 // Run: npm test
 
-import { projectHistory, type HistoryProjection } from "../history-projection.js";
+import { projectHistory, serializeHistory, type HistoryProjection, type StagedImageRef } from "../history-projection.js";
 import { SessionSyncCoordinator, type HistorySyncPlan, type SessionSyncState, type SyncOptions } from "../history-sync.js";
 import type { AgySession } from "../sessions.js";
 import type { Message } from "@earendil-works/pi-ai";
 import { ACP_MESSAGE_BUDGET_BYTES, acpMessageBytes } from "./message-budget.js";
+import {
+	HISTORY_URI,
+	packPromptFrame,
+	toFrameImages,
+	type FrameImage,
+	type PromptContextBlock,
+} from "./frame-pack.js";
 
 /** Thrown by inputFor when the turn would exceed the ACP message budget; the
  *  provider falls back to the digest flow without string matching. */
 export class MessageBudgetError extends Error {}
 
-export interface AcpHistorySyncOptions extends SyncOptions {}
+export interface AcpHistorySyncOptions extends SyncOptions {
+	/** False when the engine has no file-reading tool: an oversized frame then
+	 *  omits images instead of staging them where nobody can read them. */
+	canReadFiles?: boolean;
+}
 
 export interface SyncTurnOutcome {
 	ok: boolean;
@@ -37,14 +48,6 @@ export interface SyncInput {
 }
 
 export type SyncFinishResult = { settled: "terminal" } | { settled: "invalidated"; reason: string };
-
-export const HISTORY_URI = "urn:pi-bridge:history:v1";
-const FRAME_MARGIN_BYTES = 2048;
-// The engine ACCEPTS outbound frames past ~3.8MiB but silently truncates
-// the resource there (probe-acp-frame 2026-11-24: "truncated at 4002908
-// bytes" on a 4MiB block), so the lossless budget sits safely below the
-// truncation point - well under frame-guard's 32MiB inbound cap.
-const OUTBOUND_FRAME_BUDGET_BYTES = 3 * 1024 * 1024;
 
 export class AcpHistorySync {
 	#coordinator: SessionSyncCoordinator;
@@ -141,34 +144,52 @@ export class AcpHistorySync {
 	/** Assemble the driver turn input: prompt, request + deduped history
 	 *  images, and the framed history resource block when history is owed.
 	 *  Throws MessageBudgetError when owed history overflows the ACP message
-	 *  budget, or the whole input the frame budget: history is never
-	 *  truncated, the provider falls back to the digest flow instead. With no
-	 *  history owed, prompt text past the message budget is the user's own and
-	 *  ships as written. */
+	 *  budget: history is never truncated, the provider falls back to the
+	 *  digest flow instead. An oversized image set is packed down to the frame
+	 *  budget; with no history owed, prompt text past the message budget is the
+	 *  user's own and ships as written (still bounded by the frame budget). */
 	inputFor(request: { prompt: string; images?: Array<{ data: string; mimeType: string }> }): SyncInput {
-		const images = [...(request.images ?? [])];
-		const seen = new Set(images.map((image) => image.mimeType + ":" + image.data));
+		const requestImages = request.images ?? [];
+		const seen = new Set(requestImages.map((image) => image.mimeType + ":" + image.data));
+		const images: FrameImage[] = toFrameImages(requestImages, "request");
 		for (const image of this.#plan.historyImages) {
 			const key = image.mimeType + ":" + image.data;
 			if (seen.has(key)) continue;
 			seen.add(key);
-			images.push({ data: image.data, mimeType: image.mimeType });
+			images.push({ data: image.data, mimeType: image.mimeType, sha256: image.sha256, origin: "history" });
 		}
-		const input: SyncInput = { prompt: request.prompt, ...(images.length ? { images } : {}) };
-		if (this.#plan.history.length > 0 && this.#plan.embeddedContext) {
-			input.contextBlock = { uri: HISTORY_URI, text: this.#plan.embeddedContext };
-			const textBytes = acpMessageBytes(input.prompt, input.contextBlock.text);
+		const baseContext = this.#contextBlock();
+		if (baseContext) {
+			const textBytes = acpMessageBytes(request.prompt, baseContext.text);
 			if (textBytes > ACP_MESSAGE_BUDGET_BYTES) {
 				throw new MessageBudgetError(`history-sync input exceeds the ACP message budget (${textBytes} of ${ACP_MESSAGE_BUDGET_BYTES} bytes)`);
 			}
 		}
-		const bytes = Buffer.byteLength(JSON.stringify(input)) + FRAME_MARGIN_BYTES;
-		if (bytes > OUTBOUND_FRAME_BUDGET_BYTES) {
-			throw new MessageBudgetError(
-				`history-sync input exceeds the outbound frame budget (${bytes} bytes); compact the session to shrink history, or shorten the prompt, then retry`,
-			);
+		const packed = packPromptFrame(
+			{ prompt: request.prompt, images, contextBlock: baseContext },
+			{
+				canReadFiles: this.#options.canReadFiles !== false,
+				renderContextBlock: (offloaded) => this.#contextBlock(offloaded),
+			},
+		);
+		if (packed.contextBlock) {
+			const textBytes = acpMessageBytes(packed.prompt, packed.contextBlock.text);
+			if (textBytes > ACP_MESSAGE_BUDGET_BYTES) {
+				throw new MessageBudgetError(`history-sync input exceeds the ACP message budget (${textBytes} of ${ACP_MESSAGE_BUDGET_BYTES} bytes)`);
+			}
 		}
-		return input;
+		return {
+			prompt: packed.prompt,
+			...(packed.images.length ? { images: packed.images } : {}),
+			...(packed.contextBlock ? { contextBlock: packed.contextBlock } : {}),
+		};
+	}
+
+	#contextBlock(staged?: ReadonlyMap<string, StagedImageRef>): PromptContextBlock | undefined {
+		const plan = this.#plan;
+		if (plan.history.length === 0) return undefined;
+		const text = staged && staged.size > 0 ? serializeHistory(plan.history, staged) : plan.embeddedContext;
+		return text ? { uri: HISTORY_URI, text } : undefined;
 	}
 
 	/** Settle the turn per the documented ordering: binding mismatch first,

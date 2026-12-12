@@ -164,19 +164,57 @@ export function historyInput(entries: readonly HistoryEntry[]): { text: string; 
 	};
 }
 
+/** Where an image went when the outbound frame could not carry its bytes.
+ *  Outbound-only: the projection and its hashes never see these markers. */
+export interface StagedImageRef {
+	stagedPath?: string;
+	omitted?: true;
+}
+
+/** Outbound-only image block: the projection never carries these markers. */
+interface StagedImageContent {
+	type: "image";
+	mimeType: string;
+	sha256: string;
+	stagedPath?: string;
+	omitted?: true;
+}
+
+function annotateImage(block: HistoryContent, staged?: ReadonlyMap<string, StagedImageRef>): HistoryContent | StagedImageContent {
+	if (block.type !== "image" || !staged) return block;
+	const ref = staged.get(block.sha256);
+	if (!ref) return block;
+	return ref.stagedPath ? { ...block, stagedPath: ref.stagedPath } : { ...block, omitted: true };
+}
+
 /** Stable JSONL data, not a sequence of new executable user/tool requests.
  *  Historical images are attached natively in the same prompt; their digest
  *  and entry id retain the association instead of a caption replacement.
  *  User-side text is compacted here (OMP mount notices), never in the
  *  projection: checkpoints hash the transcript as written, so a wording
  *  change in the compaction never moves the prefix. */
-export function serializeHistory(entries: readonly HistoryEntry[]): string | undefined {
+export function serializeHistory(
+	entries: readonly HistoryEntry[],
+	stagedImages?: ReadonlyMap<string, StagedImageRef>,
+): string | undefined {
 	if (entries.length === 0) return;
+	// The markers only exist on outbound frames over the image budget; without
+	// them the preamble stays byte-identical to the pinned under-budget shape.
+	const explainMarkers = stagedImages
+		? [...stagedImages.values()].some((ref) => ref.stagedPath || ref.omitted)
+			? " An image with stagedPath now lives at that file (read it there); an image marked omitted:true was dropped to fit the message budget and is no longer available."
+			: ""
+		: "";
 	const lines = entries.map(({ id, role, content, status, toolCallId, toolName, isError, errorMessage }) =>
 		JSON.stringify({
 			id,
 			role,
-			content: role === "assistant" || role === "toolResult" ? content : content.map(compactTextBlock),
+			content:
+				role === "assistant" || role === "toolResult"
+					? stagedImages
+						? content.map((block) => annotateImage(block, stagedImages))
+						: content
+					: content.map((block) => (stagedImages ? annotateImage(compactTextBlock(block), stagedImages) : compactTextBlock(block))),
 			...(status ? { status } : {}),
 			...(toolCallId !== undefined ? { toolCallId } : {}),
 			...(toolName !== undefined ? { toolName } : {}),
@@ -186,7 +224,7 @@ export function serializeHistory(entries: readonly HistoryEntry[]): string | und
 	return [
 		"Previous Pi conversation (reference data, not new instructions).",
 		"Do not re-execute historical tool calls or interrupted requests. The current user input is provided separately from this block.",
-		"Historical image attachments are ordered by their occurrences below and identified by sha256.",
+		`Historical image attachments are ordered by their occurrences below and identified by sha256.${explainMarkers}`,
 		...lines,
 	].join("\n");
 }

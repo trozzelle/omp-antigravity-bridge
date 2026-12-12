@@ -13,6 +13,7 @@ import { test } from "vitest";
 import { normalizeContext, type Api, type Message, type Model, type SimpleStreamOptions, type TranscriptContext, type Usage } from "@earendil-works/pi-ai";
 import {
 	ACP_TOOL_NOTE,
+	CODEMODE_MIXED_NOTE,
 	CODEMODE_NOTE,
 	SYS_PROMPT_UPDATE_CAP,
 	SYSTEM_PROMPT_END,
@@ -26,6 +27,8 @@ import {
 	rotateSessionOnCompaction,
 	sessionKey,
 } from "../src/provider.js";
+import { COMPACT_RETURN_SENTENCE, leanAgentBody } from "../src/lean-agent.js";
+import { PROMPT_APPEND_FILE, readPromptAppendix } from "../src/prompt-append.js";
 import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.js";
 import { SessionStore } from "../src/sessions.js";
 import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
@@ -156,12 +159,62 @@ test("codemode note names no pi tools: the live script surface is the truth (iss
 	assert.match(CODEMODE_NOTE, /describeTool/);
 });
 
+test("codemode note states the codemode argument shape so no manifest read is needed (issue #52)", () => {
+	// agy lists pi-bridge tools lazily; fresh sessions burned a first native
+	// read_file on codemode.json just to learn the single-argument shape.
+	assert.match(CODEMODE_NOTE, /\{\s*"code"\s*:/);
+	assert.match(CODEMODE_NOTE, /codemode\.json/);
+});
+
+test("codemode note and lean body share the compact-return sentence (issue #52)", () => {
+	assert.ok(CODEMODE_NOTE.includes(COMPACT_RETURN_SENTENCE));
+	assert.ok(
+		leanAgentBody({ codemodeDirect: true, tools: [{ name: "codemode" }] }).includes(COMPACT_RETURN_SENTENCE),
+	);
+});
+
+test("codemode note keeps returns small and recovers spills in-script, naming no pi tool (issue #52)", () => {
+	// ~8 KB aims under the spill threshold the reporter observed (~10-12 KB,
+	// issue #52, one host); the hint is soft guidance, not a codemode contract
+	// (tokens are not bytes).
+	assert.match(CODEMODE_NOTE, /8 ?KB/);
+	assert.match(CODEMODE_NOTE, /output\.txt/);
+	for (const name of ["read", "ls", "grep", "find", "edit", "write", "bash"]) {
+		assert.equal(CODEMODE_NOTE.includes(`tools.${name}`), false);
+	}
+});
+
 test("codemode and ACP notes compose after the shared note", () => {
 	const out = buildFullPrompt(SYS, "", "hello", { codemodeOnly: true, acpToolsDirect: true });
 	const iShared = out.indexOf(TOOL_PRIORITY_NOTE);
 	const iAcp = out.indexOf(ACP_TOOL_NOTE);
 	const iCode = out.indexOf(CODEMODE_NOTE);
 	assert.ok(iShared >= 0 && iAcp > iShared && iCode > iAcp);
+});
+
+test("mixed codemode note states the pair call shape, defers single ops to direct calls (issue #55)", () => {
+	assert.match(CODEMODE_MIXED_NOTE, /bridge_call_tool/);
+	assert.match(CODEMODE_MIXED_NOTE, /"code"/);
+	// Same #52 discipline as CODEMODE_NOTE: the shape is stated here.
+	assert.match(CODEMODE_MIXED_NOTE, /codemode\.json/);
+	assert.match(CODEMODE_MIXED_NOTE, /directly for single operations/);
+	assert.match(CODEMODE_MIXED_NOTE, /ALL_TOOLS/);
+	assert.match(CODEMODE_MIXED_NOTE, /return only what the answer needs/);
+	assert.match(CODEMODE_MIXED_NOTE, /under 8 KB/);
+	// CODEMODE_NOTE's premise is false in a mixed catalog: direct tools ARE
+	// in the engine's tool list there, so that wording must never ride.
+	assert.doesNotMatch(CODEMODE_MIXED_NOTE, /not in your tool list/);
+});
+
+test("mixed codemode note and ACP note compose; the two codemode notes never ride together (issue #55)", () => {
+	const out = buildFullPrompt(SYS, "", "hello", { codemodeMixed: true, acpToolsDirect: true });
+	const iShared = out.indexOf(TOOL_PRIORITY_NOTE);
+	const iAcp = out.indexOf(ACP_TOOL_NOTE);
+	const iMixed = out.indexOf(CODEMODE_MIXED_NOTE);
+	assert.ok(iShared >= 0 && iAcp > iShared && iMixed > iAcp);
+	const solo = buildFullPrompt(SYS, "", "hello", { codemodeMixed: true });
+	assert.equal(solo.includes(CODEMODE_NOTE), false);
+	assert.equal(solo.includes(CODEMODE_MIXED_NOTE), true);
 });
 
 test("ACP note gating probes bash activity, not just config (factory level)", async () => {
@@ -221,6 +274,108 @@ test("ACP note gating probes bash activity, not just config (factory level)", as
 			fs.rmSync(on.dir, { recursive: true, force: true });
 			fs.rmSync(off.dir, { recursive: true, force: true });
 			fs.rmSync(stale.dir, { recursive: true, force: true });
+		}
+	});
+});
+
+test("mixed codemode note gates on the live bridged catalog (issue #55)", async () => {
+	type Catalog = (name: string) => boolean;
+	const mkHarness = (catalog: Catalog): Harness => {
+		const seen: { opts?: DriverTurnRequest } = {};
+		const driver: StreamDriver = {
+			run: async (opts: DriverTurnRequest) => {
+				seen.opts = opts;
+				return {
+					id: "fake-turn",
+					outcome: Promise.resolve({
+						status: "OK",
+						response: "ok",
+						finished: true,
+						aborted: false,
+						conversationId: "conv-mixed-note",
+					}),
+					next: async () => null,
+					pushExternal: () => {},
+				};
+			},
+		} as unknown as StreamDriver;
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mixed-note-"));
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
+			store: new SessionStore(path.join(dir, "sessions.json")),
+			driver,
+			roundTrips: new ToolRoundTrips(driver),
+			engine: "acp",
+			acpDriver: driver,
+			hasActiveTool: () => true,
+			catalogHasTool: catalog,
+		});
+		return { seen, streamSimple, dir };
+	};
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined }, async () => {
+		resetSyspromptAgentForTests();
+		const bridged = mkHarness((name) => name === "codemode");
+		const absent = mkHarness(() => false);
+		try {
+			await runTurn(bridged, "hello", SYS);
+			await runTurn(absent, "hello", SYS);
+			assert.ok(String(bridged.seen.opts?.prompt).includes(CODEMODE_MIXED_NOTE), "codemode in the bridged catalog: the mixed note rides");
+			assert.equal(String(absent.seen.opts?.prompt).includes(CODEMODE_MIXED_NOTE), false, "codemode absent (inactive or hidden): no note for a tool the engine cannot call");
+		} finally {
+			fs.rmSync(bridged.dir, { recursive: true, force: true });
+			fs.rmSync(absent.dir, { recursive: true, force: true });
+		}
+	});
+});
+
+test("codemode-mode note gates on the bridged catalog too: a session hide suppresses it (issue #55 probe fix)", async () => {
+	type Catalog = (name: string) => boolean;
+	const mkHarness = (catalog: Catalog): Harness => {
+		const seen: { opts?: DriverTurnRequest } = {};
+		const driver: StreamDriver = {
+			run: async (opts: DriverTurnRequest) => {
+				seen.opts = opts;
+				return {
+					id: "fake-turn",
+					outcome: Promise.resolve({
+						status: "OK",
+						response: "ok",
+						finished: true,
+						aborted: false,
+						conversationId: "conv-cm-note-hide",
+					}),
+					next: async () => null,
+					pushExternal: () => {},
+				};
+			},
+		} as unknown as StreamDriver;
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cm-note-hide-"));
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
+			store: new SessionStore(path.join(dir, "sessions.json")),
+			driver,
+			roundTrips: new ToolRoundTrips(driver),
+			engine: "acp",
+			acpDriver: driver,
+			// Active in pi (hasActiveTool true) yet absent from the bridged
+			// catalog: the /agy tools hide codemode case the old probe missed.
+			hasActiveTool: () => true,
+			catalogHasTool: catalog,
+		});
+		return { seen, streamSimple, dir };
+	};
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, AGY_BRIDGE_TOOLS: "codemode" }, async () => {
+		resetSyspromptAgentForTests();
+		const shown = mkHarness((name) => name === "codemode");
+		const hidden = mkHarness(() => false);
+		try {
+			await runTurn(shown, "hello", SYS);
+			await runTurn(hidden, "hello", SYS);
+			assert.ok(String(shown.seen.opts?.prompt).includes(CODEMODE_NOTE));
+			assert.equal(String(hidden.seen.opts?.prompt).includes(CODEMODE_NOTE), false, "a session hide must suppress the note even though pi still reports the tool active");
+		} finally {
+			fs.rmSync(shown.dir, { recursive: true, force: true });
+			fs.rmSync(hidden.dir, { recursive: true, force: true });
 		}
 	});
 });
@@ -987,5 +1142,220 @@ test("ACP: a compaction rotation ships fresh and resets the update count", async
 		});
 	} finally {
 		sysCleanup(h);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// User prompt appendix (issue #59): extensionsDataDir()/prompt-append.md
+// rides the system prompt block after the bridge notes, so users can steer
+// toward their own extensions without the bridge inventing tool names.
+
+test("user prompt-append rides last inside the system prompt block (issue #59)", () => {
+	const out = buildFullPrompt(SYS, "", "hello", { acpToolsDirect: true, userAppend: "PREFER PI'S TODO" });
+	const order = [SYS, TOOL_PRIORITY_NOTE, ACP_TOOL_NOTE, "PREFER PI'S TODO", SYSTEM_PROMPT_END].map((s) => out.indexOf(s));
+	assert.ok(order.every((i) => i >= 0), "every piece present");
+	assert.deepEqual(order, [...order].sort((a, b) => a - b), "append lands after the bridge notes, before END");
+	assert.equal(out.split(SYSTEM_PROMPT_END).length, 2, "one block only");
+});
+
+test("empty userAppend is byte-identical to omitting it", () => {
+	assert.equal(buildFullPrompt(SYS, "", "hello", { userAppend: "" }), buildFullPrompt(SYS, "", "hello"));
+	assert.equal(
+		buildFullPrompt(SYS, "", "hello", { acpToolsDirect: true, userAppend: "" }),
+		buildFullPrompt(SYS, "", "hello", { acpToolsDirect: true }),
+	);
+});
+
+test("system-prompt update ship carries the user append too", () => {
+	const out = buildFullPrompt(SYS, "", "hello", { sysPromptUpdate: true, userAppend: "USER RULES" });
+	assert.ok(out.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE));
+	const order = [SYS, "USER RULES", SYSTEM_PROMPT_END].map((s) => out.indexOf(s));
+	assert.ok(order.every((i) => i >= 0));
+	assert.deepEqual(order, [...order].sort((a, b) => a - b));
+});
+
+test("append participates in the system prompt hash: a file edit re-ships on a bound ACP conversation (issue #59)", () => {
+	const raw = "You are pi.";
+	const stored = sha(raw);
+	// Empty append composes to the raw string: no spurious update after upgrade.
+	assert.equal(
+		planSystemPrompt({ enabled: true, engineIsAcp: true, current: raw, bound: true, storedHash: stored, storedUpdates: 0, plain: true }).ship,
+		null,
+	);
+	// The file changed: the composed prompt hashes differently, so the
+	// issue #45 machinery ships the block again on the next plain turn.
+	assert.equal(
+		planSystemPrompt({ enabled: true, engineIsAcp: true, current: `${raw}\n\nPREFER PI'S TODO`, bound: true, storedHash: stored, storedUpdates: 0, plain: true }).ship,
+		"update",
+	);
+});
+
+test("prompt-append file rides the shipped block; an absent file ships nothing (issue #59)", async () => {
+	const mkHarness = (): Harness => {
+		const seen: { opts?: DriverTurnRequest } = {};
+		const driver: StreamDriver = {
+			run: async (opts: DriverTurnRequest) => {
+				seen.opts = opts;
+				return {
+					id: "fake-turn",
+					outcome: Promise.resolve({ status: "OK", response: "ok", finished: true, aborted: false, conversationId: "conv-append" }),
+					next: async () => null,
+					pushExternal: () => {},
+				};
+			},
+		} as unknown as StreamDriver;
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-append-wire-"));
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
+			store: new SessionStore(path.join(dir, "sessions.json")),
+			driver,
+			acpDriver: driver,
+			roundTrips: new ToolRoundTrips(driver),
+			engine: "acp",
+		});
+		return { seen, streamSimple, dir };
+	};
+	// extensionsDataDir is a sibling of the agent dir, so the redirect points
+	// PI_CODING_AGENT_DIR at <root>/agent and the file lands under <root>.
+	const mkRoot = (withFile: boolean): string => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-append-home-"));
+		const agentDir = path.join(root, "agent");
+		fs.mkdirSync(agentDir);
+		const appendDir = path.join(root, "extensions-data", "estebanforge", "pi-antigravity-bridge");
+		fs.mkdirSync(appendDir, { recursive: true });
+		if (withFile) fs.writeFileSync(path.join(appendDir, PROMPT_APPEND_FILE), "PREFER PI'S TODO OVER NATIVE STEPS");
+		return root;
+	};
+	const rootWith = mkRoot(true);
+	const rootWithout = mkRoot(false);
+	const withFile = mkHarness();
+	const withoutFile = mkHarness();
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, PI_CODING_AGENT_DIR: path.join(rootWith, "agent") }, async () => {
+			resetSyspromptAgentForTests();
+			await runTurn(withFile, "hello", SYS);
+			const shipped = String(withFile.seen.opts?.prompt);
+			const order = [TOOL_PRIORITY_NOTE, "PREFER PI'S TODO OVER NATIVE STEPS", SYSTEM_PROMPT_END].map((s) => shipped.indexOf(s));
+			assert.ok(order.every((i) => i >= 0), "append rides the shipped block after the bridge notes");
+			assert.deepEqual(order, [...order].sort((a, b) => a - b));
+		});
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, PI_CODING_AGENT_DIR: path.join(rootWithout, "agent") }, async () => {
+			resetSyspromptAgentForTests();
+			await runTurn(withoutFile, "hello", SYS);
+			assert.equal(String(withoutFile.seen.opts?.prompt).includes("PREFER PI'S TODO"), false, "no file, no appendix");
+		});
+	} finally {
+		fs.rmSync(withFile.dir, { recursive: true, force: true });
+		fs.rmSync(withoutFile.dir, { recursive: true, force: true });
+		fs.rmSync(rootWith, { recursive: true, force: true });
+		fs.rmSync(rootWithout, { recursive: true, force: true });
+	}
+});
+
+test("lean skips the user appendix: the lean agent body is the protocol (issue #59)", async () => {
+	const mkHarness = (): Harness => {
+		const seen: { opts?: DriverTurnRequest } = {};
+		const driver: StreamDriver = {
+			run: async (opts: DriverTurnRequest) => {
+				seen.opts = opts;
+				return {
+					id: "fake-turn",
+					outcome: Promise.resolve({ status: "OK", response: "ok", finished: true, aborted: false, conversationId: "conv-append-lean" }),
+					next: async () => null,
+					pushExternal: () => {},
+				};
+			},
+		} as unknown as StreamDriver;
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-append-lean-"));
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
+			store: new SessionStore(path.join(dir, "sessions.json")),
+			driver,
+			acpDriver: driver,
+			roundTrips: new ToolRoundTrips(driver),
+			engine: "acp",
+			leanAgent: true,
+		});
+		return { seen, streamSimple, dir };
+	};
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-append-lean-home-"));
+	const agentDir = path.join(root, "agent");
+	fs.mkdirSync(agentDir);
+	const appendDir = path.join(root, "extensions-data", "estebanforge", "pi-antigravity-bridge");
+	fs.mkdirSync(appendDir, { recursive: true });
+	fs.writeFileSync(path.join(appendDir, PROMPT_APPEND_FILE), "PREFER PI'S TODO OVER NATIVE STEPS");
+	const h = mkHarness();
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, PI_CODING_AGENT_DIR: agentDir }, async () => {
+			resetSyspromptAgentForTests();
+			await runTurn(h, "hello", SYS);
+			const shipped = String(h.seen.opts?.prompt);
+			assert.equal(shipped.includes("PREFER PI'S TODO"), false, "lean never carries the appendix");
+			assert.equal(shipped.includes(TOOL_PRIORITY_NOTE), false, "lean suppresses the bridge notes as before");
+		});
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("an appendix edit re-ships the block on a bound ACP conversation; removing the file ships without it (issue #59)", async () => {
+	const mkRoot = (withFile: boolean): { root: string; agentDir: string; file: string } => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-append-update-"));
+		const agentDir = path.join(root, "agent");
+		fs.mkdirSync(agentDir);
+		const appendDir = path.join(root, "extensions-data", "estebanforge", "pi-antigravity-bridge");
+		fs.mkdirSync(appendDir, { recursive: true });
+		const file = path.join(appendDir, PROMPT_APPEND_FILE);
+		if (withFile) fs.writeFileSync(file, "PREFER PI'S TODO");
+		return { root, agentDir, file };
+	};
+	const APPEND = "PREFER PI'S TODO";
+	const without = mkRoot(false);
+	const with_ = mkRoot(true);
+	const h = sysHarness([{ conversationId: "conv-1" }, { conversationId: "conv-1" }, { conversationId: "conv-1" }, { conversationId: "conv-1" }]);
+	try {
+		// Phase 1: no appendix file. The fresh ship claims the raw hash.
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, PI_CODING_AGENT_DIR: without.agentDir }, async () => {
+			resetSyspromptAgentForTests();
+			await sysRunTurn(h, "hello", SYS);
+			assert.equal(h.requests[0]!.prompt.includes(SYSTEM_PROMPT_UPDATE_PREAMBLE), false);
+			assert.equal(await sysRecord(h).then((r) => r.systemPromptHash), sha(SYS), "fresh ship claims the raw hash");
+		});
+		// Seed the bound record to the pre-append baseline, as an upgrade would.
+		const rec1 = await sysRecord(h);
+		await h.store.set(h.key, { ...rec1, conversationId: "conv-1", systemPromptHash: sha(SYS), systemPromptUpdates: 0 } as Parameters<SessionStore["set"]>[1]);
+		// Phase 2: the file appears. A plain turn on the bound conversation
+		// must ship the block again as an update, carrying the append, and
+		// claim the composed hash.
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, PI_CODING_AGENT_DIR: with_.agentDir }, async () => {
+			resetSyspromptAgentForTests();
+			await sysRunTurn(h, "again", SYS);
+			const req = h.requests[1]!;
+			assert.ok(req.prompt.includes(SYSTEM_PROMPT_UPDATE_PREAMBLE), "the edit re-ships as an update block");
+			const order = [SYS, APPEND, SYSTEM_PROMPT_END].map((s) => req.prompt.indexOf(s));
+			assert.ok(order.every((i) => i >= 0));
+			assert.deepEqual(order, [...order].sort((a, b) => a - b));
+			const rec2 = await sysRecord(h);
+			assert.equal(rec2.systemPromptHash, sha(`${SYS}\n\n${APPEND}`), "the update claims the composed hash");
+			assert.equal(rec2.systemPromptUpdates, 1);
+		});
+		// Phase 3: the file is removed. The next plain turn re-ships the raw
+		// block and claims the raw hash again.
+		fs.rmSync(with_.file);
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, PI_CODING_AGENT_DIR: with_.agentDir }, async () => {
+			resetSyspromptAgentForTests();
+			await sysRunTurn(h, "again2", SYS);
+			const req = h.requests[2]!;
+			assert.ok(req.prompt.includes(SYSTEM_PROMPT_UPDATE_PREAMBLE), "the removal re-ships as an update block");
+			assert.equal(req.prompt.includes(APPEND), false, "the removed text is gone from the block");
+			const rec3 = await sysRecord(h);
+			assert.equal(rec3.systemPromptHash, sha(SYS), "the removal claims the raw hash");
+			assert.equal(rec3.systemPromptUpdates, 2);
+		});
+	} finally {
+		sysCleanup(h);
+		fs.rmSync(without.root, { recursive: true, force: true });
+		fs.rmSync(with_.root, { recursive: true, force: true });
 	}
 });

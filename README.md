@@ -25,7 +25,7 @@ It uses your own Google account, so read the [terms of service](#terms-of-servic
 
   If `agy` is missing, the plugin offers to run Google's installer when you start OMP interactively. It looks for `agy` on `PATH`, or at `AGY_BIN`.
 
-Tested with OMP 19.4.1 and agy 1.5.22.
+Tested with OMP 19.4.10 and agy 1.5.30.
 
 ## Install
 
@@ -76,6 +76,11 @@ While an Antigravity model is active, agy can call your OMP tools through a loca
 
 `/agy bridge all|mcp|codemode|none` sets what agy can see: all of them (the default), only MCP tools and skills, only the host's `codemode` tool (which must be active, so agy reaches the other tools from scripts), or none. `/agy tools hide <name>` hides one tool for the session. If agy can see other delegation tools such as `AskClaude`, it can hand work to other models, and you pay for those calls.
 
+You can also steer agy toward specific extensions or promote tools into the direct ACP catalog without changing bridge code:
+
+- `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/prompt-append.md` — appended verbatim to the system prompt block sent to agy (capped at 16,384 characters; skipped in lean-agent mode).
+- `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/direct-tools.txt` — one active tool name per line (`#` comments) to expose directly in ACP `tools/list` with its full schema instead of behind `bridge_tool_info` / `bridge_call_tool` (ACP `all`/`mcp` modes only; edits apply on the next conversation or `/reload`).
+
 ### AskAntigravity
 
 Any model can call `AskAntigravity` to ask Gemini a one-off question. Each call runs a separate `agy -p` process, by default with model `gemini-4-hydrogen` and thinking `medium`. Change the defaults with `/agy model` and `/agy thinking`.
@@ -112,6 +117,7 @@ Without the gate, agy runs commands without asking, like every other tool in a y
 | `bridgeTools` | `all` | `/agy bridge all\|mcp\|codemode\|none` | `AGY_BRIDGE_TOOLS` |
 | `askTool` (restart to apply) | `on` | `/agy ask on\|off` | `AGY_ASK_TOOL` |
 | `webTools` (restart to apply) | `off` | `/agy web on\|off` | `AGY_WEB_TOOLS` |
+| `backgroundWatch`: watch agy's native background task logs and wake the model when they go quiet | `on` | | `AGY_BACKGROUND_WATCH` |
 | `digest`: send OMP-side context agy hasn't seen | `on` | `/agy digest on\|off` | `AGY_DIGEST` |
 | `systemPrompt`: send your context files, skills list and appended system prompt to new agy conversations; on ACP, mid-session changes ship as update blocks | `on` | `/agy system-prompt on\|off` | `AGY_SYSTEM_PROMPT` |
 | `acp.nativeSteps`: show agy's own tool steps (ACP) as `inline` trace lines in the reply's thinking, or as `cards` that OMP draws below the finished reply | `inline` | `/agy steps inline\|cards` | `AGY_NATIVE_STEPS` |
@@ -130,7 +136,7 @@ Other commands:
 
 | Command | What it does |
 | --- | --- |
-| `/agy doctor` | Health, versions, bridge port, log directory |
+| `/agy doctor` | Health, signed-in Google account and tier, versions, bridge port, direct-tools status, log directory |
 | `/agy auth` | How to sign in to agy |
 | `/agy clear` | Start fresh agy conversations |
 | `/agy tools [hide\|show <name>\|reset]` | List the bridged tools; hide or restore one for the session |
