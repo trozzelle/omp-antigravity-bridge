@@ -36,6 +36,7 @@ import {
 	type Usage,
 } from "@earendil-works/pi-ai";
 import { AcpHistorySync, MessageBudgetError } from "../../src/acp/history-sync.js";
+import { measurePromptFrame, OUTBOUND_FRAME_BUDGET_BYTES } from "../../src/acp/frame-pack.js";
 import { ACP_MESSAGE_BUDGET_BYTES } from "../../src/acp/message-budget.js";
 import { historyCheckpoint, projectHistory } from "../../src/history-projection.js";
 import { ToolRoundTrips, acpDigest, buildContextDigestResult, createStreamSimple, rotateSessionOnCompaction } from "../../src/provider.js";
@@ -588,20 +589,15 @@ test("a dispatch fallback over a rebuild opens a fresh conversation instead of t
 	});
 });
 
-test("a lone prompt past the 3 MiB frame falls back to the digest flow, latches and ships", async () => {
+test("a lone prompt past the 3 MiB outbound frame budget fails visibly instead of shipping", async () => {
 	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "off" }, async () => {
 		const h = harness([{ conversationId: "conv-big" }]);
 		try {
 			const huge = "x".repeat(3_200_000);
-			assert.equal(await runTurn(h, [user(huge, 1)], ""), "stop", "the turn was not failed");
-			assert.equal(logged<{ path?: string }>(h, "sync-budget-fallback")[0]?.path, "dispatch", "the frame budget refused the sync input");
-			assert.equal(h.requests.length, 1);
-			assert.equal(h.requests[0]!.prompt, huge, "the user's own prompt ships as written");
-			assert.equal(h.requests[0]!.contextBlock, undefined);
-			assert.deepEqual(logged(h, "acp-message-over-budget"), [{ bytes: huge.length, budget: ACP_MESSAGE_BUDGET_BYTES }], "with a warning");
-			const record = await readRecord(h);
-			assert.equal(record.conversationId, "conv-big");
-			assert.equal(record.sync?.digestFallback, true, "the session latches: this prompt is history from now on");
+			assert.equal(await runTurn(h, [user(huge, 1)], ""), "error", "a text-only frame past 3 MiB is refused instead of silently truncated");
+			assert.equal(h.requests.length, 0, "the oversized frame was not dispatched");
+			const errLog = logged<{ error?: string }>(h, "turn-error").at(-1);
+			assert.ok((errLog?.error ?? "").includes("outbound frame budget"), `expected frame-budget error, got ${errLog?.error}`);
 		} finally {
 			cleanup(h);
 		}
@@ -906,14 +902,26 @@ test("sync inputFor ships a prompt of the user's own past the budget when no his
 	assert.equal(input.prompt.length, ACP_MESSAGE_BUDGET_BYTES + 1);
 });
 
-test("sync inputFor counts history images against the frame budget", () => {
-	// The text fits the message budget; the image it carries does not fit
-	// the outbound frame, which the engine truncates silently.
-	const shot: Message = {
-		role: "user",
-		content: [{ type: "text", text: "see this" }, { type: "image", data: "A".repeat(3 * 1024 * 1024), mimeType: "image/png" }],
-		timestamp: 1,
-	};
-	const sync = new AcpHistorySync([shot, ownTurn("ok", 2), user("question", 3)], undefined);
-	assert.throws(() => sync.inputFor({ prompt: "question" }), MessageBudgetError);
+test("sync inputFor packs history images past the 3 MiB frame budget onto disk instead of failing", () => {
+	// The text fits the message budget; the oversized history image is offloaded
+	// to a staged file so the frame stays under 3 MiB without silent truncation.
+	const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-budget-img-"));
+	const prevTmpdir = process.env.TMPDIR;
+	process.env.TMPDIR = stageRoot;
+	try {
+		const shot: Message = {
+			role: "user",
+			content: [{ type: "text", text: "see this" }, { type: "image", data: "A".repeat(3 * 1024 * 1024), mimeType: "image/png" }],
+			timestamp: 1,
+		};
+		const sync = new AcpHistorySync([shot, ownTurn("ok", 2), user("question", 3)], undefined);
+		const input = sync.inputFor({ prompt: "question" });
+		assert.equal(input.images, undefined, "the oversized history image was offloaded from inline blocks");
+		assert.ok(input.contextBlock?.text.includes("stagedPath"), "history points at the staged image file");
+		assert.ok(measurePromptFrame(input) <= OUTBOUND_FRAME_BUDGET_BYTES, "packed frame fits the 3 MiB outbound budget");
+	} finally {
+		if (prevTmpdir === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = prevTmpdir;
+		fs.rmSync(stageRoot, { recursive: true, force: true });
+	}
 });
