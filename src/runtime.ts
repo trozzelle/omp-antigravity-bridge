@@ -93,7 +93,7 @@ export interface BridgeAttachResult {
 export interface RealmSession {
 	attachBridge(deps: McpBridgeDeps, log: (event: string, data?: unknown) => void): Promise<BridgeAttachResult>;
 	/** Attribute a summarizer call (compaction, branch summary) to this session: pi mints a fresh routing id, but its AbortSignal reaches streamSimple unchanged. */
-	claim(signal: AbortSignal): void;
+	claim(signal: AbortSignal | undefined): void;
 	leave(): Promise<void>;
 }
 
@@ -142,7 +142,7 @@ class Realm implements BridgeRealm {
 		return {
 			attachBridge: (deps, log) => this.#attach(member, deps, log),
 			claim: (signal) => {
-				this.#claims.set(signal, member);
+				if (signal) this.#claims.set(signal, member);
 			},
 			leave: async () => {
 				if (left) return;

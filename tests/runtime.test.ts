@@ -410,6 +410,19 @@ test("a claimed AbortSignal routes summarizer calls to the claiming member", asy
 	await s2.leave();
 });
 
+test("claim ignores a missing AbortSignal instead of throwing", async () => {
+	withTmpAgentDir();
+	const realm = bridgeRealm();
+	const s1 = realm.join({
+		sessionId: () => "sess-1",
+		streamSimple: makeStream("from-1"),
+		hasActiveTurn: () => false,
+		conversationId: () => undefined,
+	});
+	assert.doesNotThrow(() => s1.claim(undefined));
+	await s1.leave();
+});
+
 test("an approval park with no streaming antigravity turn denies with the delegated-run reason", async () => {
 	withTmpAgentDir();
 	const realm = bridgeRealm();

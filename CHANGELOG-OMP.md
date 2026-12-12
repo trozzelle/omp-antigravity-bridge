@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: guard `RealmSession.claim` against an undefined `AbortSignal` so `session_before_compact` and `session_before_tree` events without a signal do not throw before compaction hooks run (runtime) [upstreamable]
 
 ## v1.22.0-omp.1 - 2026-12-10
 
