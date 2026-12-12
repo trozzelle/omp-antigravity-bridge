@@ -5,6 +5,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 ## Unreleased
 
 - omp: guard `RealmSession.claim` against an undefined `AbortSignal` so `session_before_compact` and `session_before_tree` events without a signal do not throw before compaction hooks run (runtime) [upstreamable]
+- omp: resolve physical `realpathSync` targets in `tests/tasks.test.ts` `procFdOwners` fixtures so the fake `/proc/<pid>/fd` readlinks match `realpath` on macOS where `os.tmpdir()` sits under symlinked `/var` (tests) [upstreamable]
 
 ## v1.22.0-omp.1 - 2026-12-10
 

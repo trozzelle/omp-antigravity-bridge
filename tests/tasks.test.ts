@@ -207,7 +207,7 @@ test("procFdOwners: fake /proc maps holder pids and leaves idle logs known-idle"
 	const { dir, log } = heldLog();
 	const idle = path.join(dir, "task-1.log");
 	fs.writeFileSync(idle, "y");
-	const procRoot = fakeProc([{ pid: "4242", links: [{ fd: "3", target: log }] }]);
+	const procRoot = fakeProc([{ pid: "4242", links: [{ fd: "3", target: fs.realpathSync(log) }] }]);
 	try {
 		const owners = await procFdOwners([idle, log], { procRoot });
 		assert.ok(owners);
@@ -226,7 +226,7 @@ test("procFdOwners: symlinked log path matches through realpath", async () => {
 	fs.writeFileSync(physical, "z");
 	const viaLink = path.join(link, "task-3.log");
 	fs.symlinkSync(physical, viaLink);
-	const procRoot = fakeProc([{ pid: "777", links: [{ fd: "4", target: physical }] }]);
+	const procRoot = fakeProc([{ pid: "777", links: [{ fd: "4", target: fs.realpathSync(physical) }] }]);
 	try {
 		const owners = await procFdOwners([viaLink], { procRoot });
 		assert.ok(owners);
