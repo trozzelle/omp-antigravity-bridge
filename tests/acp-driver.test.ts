@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AcpDriver } from "../src/acp/driver.js";
+import { OutboundFrameBudgetError } from "../src/acp/frame-pack.js";
 import type { AcpPermissionHandler } from "../src/acp/connection.js";
 import type { DriverActivity } from "../src/driver-types.js";
 
@@ -35,7 +36,7 @@ async function runDriver(
 		effort?: string | null;
 		images?: Array<{ data: string; mimeType: string }>;
 		contextBlock?: { uri: string; title: string; text: string };
-		fallback?: { prompt: string; contextBlock?: { uri: string; text: string } };
+		fallback?: { prompt: string; contextBlock?: { uri: string; text: string }; images?: Array<{ data: string; mimeType: string }> };
 		conversationId?: string | null;
 		timeoutMin?: number;
 		skipPermissions?: boolean;
@@ -45,7 +46,7 @@ async function runDriver(
 		onPermissionRequest?: AcpPermissionHandler;
 		onSessionBound?: (info: { sessionId: string; reused: boolean; fresh: boolean }) => void;
 		onBeforePrompt?: (info: { sessionId: string }) => void;
-		onSessionLoadFailed?: (info: { sessionId: string; error: unknown }) => { prompt: string; contextBlock?: { uri: string; text: string } } | void;
+		onSessionLoadFailed?: (info: { sessionId: string; error: unknown }) => { prompt: string; contextBlock?: { uri: string; text: string }; images?: Array<{ data: string; mimeType: string }> } | void;
 		permissionParkMs?: number;
 		signal?: AbortSignal;
 		log?: (msg: string, data?: unknown) => void;
@@ -1448,6 +1449,35 @@ describe("history-sync driver surface", () => {
 		assert.equal(image?.data, "PIXEL-A", "the rebuild input replaces the request images");
 	});
 
+	test("a rebuild that drops its images clears the stale request images", async () => {
+		const run = await tracked("load-fails", {
+			conversationId: "gone",
+			prompt: "BOUND-PROMPT",
+			images: [{ data: "PIXEL-OLD", mimeType: "image/png" }],
+			onSessionLoadFailed: () => ({ prompt: "REBUILD-PROMPT", images: undefined }),
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		const sent = sentRequests(run._logPath).filter((r) => r.method === "session/prompt");
+		const blocks = (sent[0]!.params as { prompt: Array<Record<string, unknown>> }).prompt;
+		assert.equal(blocks.find((b) => b.type === "image"), undefined, "no stale image rides the recreated conversation");
+	});
+
+	test("the digest fallback carries its own image set", async () => {
+		const run = await tracked("load-fails", {
+			conversationId: "gone",
+			prompt: "BOUND-PROMPT",
+			images: [{ data: "PIXEL-OLD", mimeType: "image/png" }],
+			fallback: { prompt: "FRESH-PROMPT", images: [{ data: "PIXEL-FB", mimeType: "image/png" }] },
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		const sent = sentRequests(run._logPath).filter((r) => r.method === "session/prompt");
+		const blocks = (sent[0]!.params as { prompt: Array<Record<string, unknown>> }).prompt;
+		const image = blocks.find((b) => b.type === "image") as { data: string } | undefined;
+		assert.equal(image?.data, "PIXEL-FB");
+	});
+
 	test("a returned rebuild wins over request.fallback", async () => {
 		const run = await tracked("load-fails", {
 			conversationId: "gone",
@@ -1474,6 +1504,37 @@ describe("history-sync driver surface", () => {
 		const blocks = (sent[0]!.params as { prompt: Array<Record<string, unknown>> }).prompt;
 		const text = blocks.find((b) => b.type === "text") as { text: string };
 		assert.equal(text.text, "FRESH-PROMPT");
+	});
+
+	test("a digest fallback without images clears the stale request images", async () => {
+		const run = await tracked("load-fails", {
+			conversationId: "gone",
+			prompt: "BOUND-PROMPT",
+			images: [{ data: "PIXEL-OLD", mimeType: "image/png" }],
+			fallback: { prompt: "FRESH-PROMPT" },
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		const sent = sentRequests(run._logPath).filter((r) => r.method === "session/prompt");
+		const blocks = (sent[0]!.params as { prompt: Array<Record<string, unknown>> }).prompt;
+		assert.equal(blocks.find((b) => b.type === "image"), undefined, "a fresh-conversation fallback must not carry stale request images");
+	});
+
+	test("a budget refusal from the load-failed hook fails the turn verbatim", async () => {
+		const run = await tracked("load-fails", {
+			conversationId: "gone",
+			prompt: "hi",
+			onSessionLoadFailed: () => {
+				throw new OutboundFrameBudgetError("turn exceeds the outbound frame budget (4000000 bytes, limit 3145728) with every image removed; compact the session to shrink history, or shorten the prompt, then retry");
+			},
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "ERROR");
+		assert.match(outcome.error ?? "", /outbound frame budget/, "the budget refusal reaches the outcome untouched");
+		assert.doesNotMatch(outcome.error ?? "", /session-load hook failed/, "no hook-failure wrapping on a budget refusal");
+		const methods = sentRequests(run._logPath).map((r) => r.method);
+		assert.ok(!methods.includes("session/new"));
+		assert.ok(!methods.includes("session/prompt"));
 	});
 
 	test("abort provenance: attempted true, terminal false", async () => {
