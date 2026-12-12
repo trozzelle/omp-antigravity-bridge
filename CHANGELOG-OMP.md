@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.23.1-omp.1 - 2026-12-12
+
+Upstream base: 1.23.1.
+
 - omp: guard `RealmSession.claim` against an undefined `AbortSignal` so `session_before_compact` and `session_before_tree` events without a signal do not throw before compaction hooks run (runtime) [upstreamable]
 - omp: resolve physical `realpathSync` targets in `tests/tasks.test.ts` `procFdOwners` fixtures so the fake `/proc/<pid>/fd` readlinks match `realpath` on macOS where `os.tmpdir()` sits under symlinked `/var` (tests) [upstreamable]
 - omp: adapt OMP ACP message-budget handling, tests, `.omp/AGENTS.md`, and `README.md` to upstream 1.22.1–1.23.1 (`packPromptFrame` image offloading, `backgroundWatch`, `prompt-append.md`, `direct-tools.txt`, and `/agy doctor` account status) (provider, docs, tests)
