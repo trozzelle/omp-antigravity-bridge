@@ -91,5 +91,5 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 fi
 
 if [ -n "$delta" ] && [ "$delta" -gt 0 ]; then
-	echo "::warning title=Fork footprint grew::This change adds $delta lines of fork changes to upstream's files (now $total). Prefer a hook in src/omp/ when you can; each changed line in a shared file can conflict on the next upstream sync."
+	echo "::warning title=Fork footprint grew::This change adds $delta lines of fork changes to upstream's files (now $total). That is fine when it improves the bridge under OMP; these lines can conflict on the next upstream sync, so move logic into src/omp/ where that costs little."
 fi

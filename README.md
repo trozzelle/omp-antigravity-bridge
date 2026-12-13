@@ -9,7 +9,7 @@ The plugin adds:
 - The `AskAntigravity` tool, so any model can put a one-off question to Gemini.
 - An optional approval gate in front of the commands agy runs and the files it writes.
 
-This is an OMP port of [`@estebanforge/pi-antigravity-bridge`](https://github.com/EstebanForge/pi-extensions/tree/main/packages/pi-antigravity-bridge) for [pi](https://github.com/earendil-works/pi). It tracks upstream and carries a small set of compatibility patches. [docs/OMP.md](docs/OMP.md) covers where it behaves differently from the pi version.
+This is an OMP port of [`@estebanforge/pi-antigravity-bridge`](https://github.com/EstebanForge/pi-extensions/tree/main/packages/pi-antigravity-bridge) for [pi](https://github.com/earendil-works/pi). It tracks upstream and adds OMP compatibility fixes plus improvements to how the bridge works under OMP. [docs/OMP.md](docs/OMP.md) covers where it behaves differently from the pi version.
 
 It uses your own Google account, so read the [terms of service](#terms-of-service) note before you install.
 

@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: the fork's contributor guidance and README now describe it as OMP compatibility fixes plus OMP improvements; upstream files may change as much as an improvement needs, and CI's footprint warning reads as a sync-cost note rather than a limit (docs)
 
 ## v1.23.2-omp.2 - 2026-12-13
 
