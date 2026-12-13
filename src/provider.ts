@@ -76,7 +76,8 @@ import {
 	ompCanReadStagedFiles,
 	ompFreshCompactionDigestCap,
 	ompPrepareSummaryImages,
-	ompSummaryImagesSuffix,
+	ompSameSummary,
+	ompSummaryIdentityContent,
 	ompStagedImageNote,
 } from "./omp/compaction-delivery.js";
 import {
@@ -614,15 +615,13 @@ export function findLastCompactionIdx(messages: Message[]): number {
 	 front, so index identity would swallow the second compaction; this id
 	 ships a new summary exactly once. */
 export function compactionFingerprint(m: Message): string {
-	const rawText = blocksToText(m.content);
-	const text = stripCompactionWrapping(rawText);
+	const text = stripCompactionWrapping(blocksToText(ompSummaryIdentityContent(m.content)));
 	let hash = 0x811c9dc5;
 	for (let i = 0; i < text.length; i++) {
 		hash ^= text.charCodeAt(i);
 		hash = Math.imul(hash, 0x01000193);
 	}
-	const id = `${text.length}:${(hash >>> 0).toString(16)}`;
-	return id + ompSummaryImagesSuffix(m.content, rawText);
+	return `${text.length}:${(hash >>> 0).toString(16)}`;
 }
 
 /** Build a delta digest of pi-side context agy was not spawned for: the most
@@ -693,7 +692,7 @@ export function buildContextDigestResult(
 	let summaryDeferred = false;
 	if (compactionIdx >= 0) {
 		const summaryMessage = messages[compactionIdx];
-		if (compactionFingerprint(summaryMessage) !== opts.seenSummaryId) {
+		if (!ompSameSummary(opts.seenSummaryId, compactionFingerprint(summaryMessage))) {
 			const rawSummary = blocksToText(summaryMessage.content);
 			({ summaryImages, imageNote } = ompPrepareSummaryImages(summaryMessage.content, rawSummary, opts.omitSummaryImages === true));
 			summaryPart = `[pi compaction summary]\n${imageNote}${stripCompactionWrapping(rawSummary)}`;

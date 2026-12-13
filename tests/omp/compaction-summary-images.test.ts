@@ -325,13 +325,28 @@ describe("snapcompact archives that contain markup", () => {
 	});
 });
 
-describe("summary identity covers the pages", () => {
-	it("differs when only a page differs, and stays put when the date does not", () => {
-		const withPages = (seeds: number[]) =>
-			summaryMessage([text(SNAP_PREAMBLE), text(SNAP_HEAD), ...seeds.map((seed) => ({ type: "image", data: page(seed), mimeType: "image/png" })), text(SNAP_TAIL)]);
-		const a = compactionFingerprint(withPages([1, 2, 3]) as unknown as Message);
-		expect(compactionFingerprint(withPages([1, 9, 3]) as unknown as Message)).not.toBe(a);
-		expect(compactionFingerprint(withPages([1, 2, 3]) as unknown as Message)).toBe(a);
+describe("summary identity under OMP's provider image limit", () => {
+	// OMP drops the oldest pages once later images in the session reach the
+	// model's image limit, and appends a note in their place.
+	const pruned = () =>
+		summaryMessage([text(SNAP_PREAMBLE), text(SNAP_HEAD), ...PAGES.slice(1), text(SNAP_TAIL), text("[1 image omitted: provider image limit]")]);
+
+	it("stays the same summary when a page is pruned", () => {
+		expect(compactionFingerprint(pruned() as unknown as Message)).toBe(compactionFingerprint(snapSummary() as unknown as Message));
+	});
+
+	it("is not sent again to a conversation that already has it", async () => {
+		const s = session({ engine: "stream-json", rotated: true });
+		const first = await s.turn([snapSummary(), ompAssistant("Resumed."), ompUser("first")]);
+		expect(first.prompt).toContain("HEAD-MARKER");
+		const second = await s.turn([pruned(), ompAssistant("Resumed."), ompUser("first"), ompAssistant("Reply one."), ompUser("second")]);
+		expect(second.prompt).not.toContain("HEAD-MARKER");
+	});
+
+	it("matches an id stored with the page suffix earlier releases wrote", () => {
+		const legacy = `${compactionFingerprint(snapSummary() as unknown as Message)}:p3.0123456789abcdef`;
+		const res = buildContextDigestResult([snapSummary(), ompAssistant("Resumed."), ompUser("next")] as unknown as Message[], 0, { bound: true, seenSummaryId: legacy, end: 2 });
+		expect(res.text).not.toContain("HEAD-MARKER");
 	});
 });
 

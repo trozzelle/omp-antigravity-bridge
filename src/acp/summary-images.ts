@@ -5,7 +5,6 @@
 // files (provider.ts).
 // Run: npm test
 
-import { createHash } from "node:crypto";
 import type { StagedImageRef } from "../history-projection.js";
 import {
 	type PackedPromptFrame,
@@ -106,24 +105,4 @@ export function imageBlocks(content: unknown): PromptImage[] {
 		images.push({ data: b.data, mimeType: b.mimeType });
 	}
 	return images;
-}
-
-const imagesIdentityCache = new WeakMap<object, string>();
-
-/** Count and content hash of a message's images in order ("" for none). Cached
- *  per content array: the pages run to megabytes and the fingerprint is
- *  computed on every turn. */
-export function imagesIdentity(content: unknown): string {
-	if (!Array.isArray(content)) return "";
-	const cached = imagesIdentityCache.get(content);
-	if (cached !== undefined) return cached;
-	const images = imageBlocks(content);
-	let identity = "";
-	if (images.length > 0) {
-		const h = createHash("sha256");
-		for (const img of images) h.update(img.mimeType).update("\0").update(img.data).update("\0");
-		identity = `p${images.length}.${h.digest("hex").slice(0, 16)}`;
-	}
-	imagesIdentityCache.set(content, identity);
-	return identity;
 }
