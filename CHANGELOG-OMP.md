@@ -5,6 +5,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 ## Unreleased
 
 - omp: the fork's contributor guidance and README now describe it as OMP compatibility fixes plus OMP improvements; upstream files may change as much as an improvement needs, and CI's footprint warning reads as a sync-cost note rather than a limit (docs)
+- omp: the compaction-summary tests wait for their session store's pending writes before removing their temp directory, which fixes the intermittent ENOTEMPTY cleanup failure the earlier retry did not (tests)
 
 ## v1.23.2-omp.2 - 2026-12-13
 
