@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.23.2-omp.1 - 2026-12-13
+
+Upstream base: 1.23.2.
+
 - omp: tested with OMP 19.5.1 and agy 1.5.30: CI runs omp 19.5.1, the live smoke defaults to a model agy still offers and runs its approval checks with the bridge off so agy's native write meets the gate, and `docs/OMP.md` explains how OMP's 60-second bash limit reaches agy (packaging, docs)
 
 ## v1.23.1-omp.1 - 2026-12-12
