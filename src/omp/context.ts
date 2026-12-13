@@ -18,20 +18,50 @@ export function isUserLikeRole(role: unknown): boolean {
 	return role === "user" || (role === "developer" && isOmpHost());
 }
 
-/** Leading lines of OMP's compaction and handoff summary messages. Branch
- *  summaries are not compactions; see OMP_BRANCH_SUMMARY_PREFIX. */
+/** Leading line of OMP's snapcompact archive: the user's own earlier prompts
+ *  and tool output, not a template with a wrapper to strip. */
+const OMP_SNAPCOMPACT_PREFIX = "Resume prior conversation. Earlier turns archived under HISTORY below";
+
+/** Leading lines of OMP's compaction and handoff summary messages: the
+ *  summary template (soft, remote, smolscan and other summarizing methods),
+ *  the handoff template, and the snapcompact archive. Branch summaries are
+ *  not compactions; see OMP_BRANCH_SUMMARY_PREFIX. */
 export const OMP_COMPACTION_PREFIXES: readonly string[] = [
 	"Prior model work/tool state available.",
 	"Context replaced. The <handoff>",
+	OMP_SNAPCOMPACT_PREFIX,
 ];
 
 /** Leading line of OMP's branch-return summary message. */
 export const OMP_BRANCH_SUMMARY_PREFIX = "Branch-return summary:";
 
+const LEADING_SYSTEM_REMINDER = /^\s*<system-reminder>[\s\S]*?<\/system-reminder>\s*/;
+
+/** The text without the `<system-reminder>` blocks OMP puts in front of the
+ *  first user message ("Today: …; current working directory: …"; seen on
+ *  OMP 19.5.1).
+ *  After a compaction that message is the summary, so its text no longer
+ *  starts with the summary template. Unchanged under pi. */
+export function stripOmpSystemReminders(text: string): string {
+	if (!isOmpHost()) return text;
+	let rest = text;
+	for (let match = LEADING_SYSTEM_REMINDER.exec(rest); match; match = LEADING_SYSTEM_REMINDER.exec(rest)) {
+		rest = rest.slice(match[0].length);
+	}
+	return rest;
+}
+
+/** True for the text of an OMP snapcompact archive. Its body is archived
+ *  history that may contain `<summary>` or `<handoff>` markup of its own, so
+ *  no template wrapper is stripped from it. */
+export function isOmpSnapcompactSummary(text: string): boolean {
+	return isOmpHost() && stripOmpSystemReminders(text).trimStart().startsWith(OMP_SNAPCOMPACT_PREFIX);
+}
+
 /** True for the text of an OMP compaction or handoff summary message. */
 export function isOmpCompactionSummary(text: string): boolean {
 	if (!isOmpHost()) return false;
-	const head = text.trimStart();
+	const head = stripOmpSystemReminders(text).trimStart();
 	return OMP_COMPACTION_PREFIXES.some((prefix) => head.startsWith(prefix));
 }
 
@@ -39,7 +69,7 @@ export function isOmpCompactionSummary(text: string): boolean {
  *  branch return): pi-side history, shipped through the digest, never part
  *  of the prompt. */
 export function isOmpSummaryText(text: string): boolean {
-	return isOmpCompactionSummary(text) || (isOmpHost() && text.trimStart().startsWith(OMP_BRANCH_SUMMARY_PREFIX));
+	return isOmpCompactionSummary(text) || (isOmpHost() && stripOmpSystemReminders(text).trimStart().startsWith(OMP_BRANCH_SUMMARY_PREFIX));
 }
 
 /** First `<tag>` … `</tag>` block whose tags sit alone on their lines, the way
