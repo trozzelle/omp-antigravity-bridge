@@ -11,7 +11,7 @@
 # inspection and its bridge debug log path is printed.
 #
 # Usage: bash scripts/omp/smoke-live.sh
-# Env:   SMOKE_MODEL (default antigravity/gemini-3-8-flash)
+# Env:   SMOKE_MODEL (default antigravity/gemini-4-hydrogen)
 #        SMOKE_STEPS=1,3 (run only these numbered steps; the mcp_config check always runs)
 #        STEP_TIMEOUT_SECS (default 300, per omp process), KEEP_PROFILE=1 (always keep)
 #
@@ -21,7 +21,7 @@ set -u
 
 cd "$(dirname "$0")/../.." || exit 100
 root="$(pwd)"
-model="${SMOKE_MODEL:-antigravity/gemini-3-8-flash}"
+model="${SMOKE_MODEL:-antigravity/gemini-4-hydrogen}"
 step_timeout="${STEP_TIMEOUT_SECS:-300}"
 agy_bin="${AGY_BIN:-agy}"
 
@@ -164,12 +164,15 @@ check_denied() {
 
 step_5() {
 	local prompt="Create a file named gate.txt containing the single word hi using your file writing tool, then reply DONE."
+	# The gate covers agy's native tools. With pi's tools bridged, agy writes
+	# through the bridged `write` instead, which OMP's own approval governs,
+	# so the bridge is turned off here and the write has to go native.
 	# Bridge policy deny (OMP stays in its default yolo mode).
-	AGY_ENGINE=acp AGY_APPROVALS=dedicated AGY_APPROVALS_MODE=deny omp_run "$scratch/s5" -p --model "$model" "$prompt"
+	AGY_ENGINE=acp AGY_BRIDGE_TOOLS=none AGY_APPROVALS=dedicated AGY_APPROVALS_MODE=deny omp_run "$scratch/s5" -p --model "$model" "$prompt"
 	check_denied "approval deny in print mode (approvals.mode deny)"
 	# OMP approval mode: print mode cannot show the prompt, so it fails closed.
 	mark
-	AGY_ENGINE=acp omp_run "$scratch/s5b" -p --approval-mode always-ask --model "$model" "$prompt"
+	AGY_ENGINE=acp AGY_BRIDGE_TOOLS=none omp_run "$scratch/s5b" -p --approval-mode always-ask --model "$model" "$prompt"
 	check_denied "approval deny in print mode (--approval-mode always-ask)"
 }
 
