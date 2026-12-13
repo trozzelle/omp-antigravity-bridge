@@ -1,6 +1,6 @@
 # omp-antigravity-bridge
 
-OMP (oh-my-pi) port of [`@estebanforge/pi-antigravity-bridge`](https://github.com/EstebanForge/pi-extensions/tree/main/packages/pi-antigravity-bridge): a Gemini model provider plus the `AskAntigravity` delegation tool, built on Google's official `agy` CLI. This repository tracks upstream and carries a small stack of OMP-compatibility patches on top of it.
+OMP (oh-my-pi) port of [`@estebanforge/pi-antigravity-bridge`](https://github.com/EstebanForge/pi-extensions/tree/main/packages/pi-antigravity-bridge): a Gemini model provider plus the `AskAntigravity` delegation tool, built on Google's official `agy` CLI. This repository tracks upstream and carries a stack of OMP patches on top of it: compatibility fixes for the OMP host, and improvements to how the bridge works under OMP.
 
 This file lives in `.omp/` on purpose: upstream ships its own root `AGENTS.md` and edits it often. Keeping fork guidance here means syncs never conflict on it. Upstream's codebase guide is imported below; it is written for pi. Where it conflicts with this file, this file wins.
 
@@ -23,9 +23,9 @@ This file lives in `.omp/` on purpose: upstream ships its own root `AGENTS.md` a
 ## Patch conventions
 
 - One commit per area, subject prefixed `omp:`. Keep each commit independently reviewable and rebasable.
-- Put OMP-specific logic in new files under `src/omp/`. Upstream files get only short call-outs into `src/omp/`, which keeps merge conflicts small: prefer a one-line hook that is a no-op under pi (see `src/omp/extension.ts`) over an inline `if (isOmpHost())` block.
+- Upstream files may change as much as an improvement needs. A change that makes the bridge work better under OMP is worth a larger diff against upstream, including in busy files such as `src/provider.ts`. When moving logic into `src/omp/` costs little, prefer it: a one-line hook that is a no-op under pi (see `src/omp/extension.ts`) instead of an inline `if (isOmpHost())` block keeps upstream syncs simpler, since every changed line in a shared file can conflict on the next one. Treat this as a sync-cost tradeoff, not a cap.
 - `extensions/index.ts` imports everything it needs from `src/omp/` through the one barrel import of `src/omp/index.ts`; add new exports there, never a new import line. Other upstream files import the specific `src/omp/` module (the barrel would create import cycles).
-- `bash scripts/omp/fork-diff.sh --worktree --list` measures the fork's footprint on upstream files; CI writes it to the job summary and warns when a pull request grows it.
+- `bash scripts/omp/fork-diff.sh --worktree --list` measures the fork's footprint on upstream files. CI writes it to the job summary and flags a pull request that grows it, so the next sync's conflict surface is visible. A larger footprint is fine.
 - Detect the host through the single helper in `src/omp/host.ts`. Every OMP branch is feature-checked, so behaviour under pi stays unchanged and the upstream test suite stays green.
 - Keep host-independent bug fixes in their own commits and mark them `[upstreamable]` in `CHANGELOG-OMP.md` so they are easy to recognize and drop from the downstream stack if upstream later ships an equivalent fix (never submit them upstream).
 - Every patch commit gets a `CHANGELOG-OMP.md` entry under `## Unreleased`. The release workflow moves a release's entries into its `## v<upstream-version>-omp.<N> - <date>` section in a `changelog: <tag> [skip ci]` commit on main and tags that commit (needs the `RELEASE_TOKEN` secret; without it, run `node scripts/omp/changelog.mjs cut` in a later pull request). Never hand-edit released sections into Unreleased, and settle an entry's wording before it ships: `cut` and the release notes match entries by exact line.
