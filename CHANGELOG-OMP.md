@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.23.2-omp.6 - 2026-12-13
+
+Upstream base: 1.23.2.
+
 - omp: on stream-json, the fresh agy conversation after a compaction gets as much of the summary as fits under the 25,000-byte prompt limit instead of the usual 8,000 characters; before, it saw only the start of a long summary (context)
 
 ## v1.23.2-omp.5 - 2026-12-13
