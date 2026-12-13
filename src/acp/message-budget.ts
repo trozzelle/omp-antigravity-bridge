@@ -7,8 +7,10 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { DigestOptions, DigestResult } from "../provider.js";
 
 /** One ACP session/prompt message, resource blocks and prompt text together,
- *  in UTF-8 bytes. agy 1.5.22 cuts a larger message and the cut takes the
- *  trailing question block with it (scripts/omp/probe-acp-message-cut.mjs,
+ *  in UTF-8 bytes. agy cuts a larger message and the cut takes the
+ *  trailing question block with it (scripts/omp/probe-acp-message-cut.mjs;
+ *  agy 1.5.30, 2026-12-12: a 300,064-byte prose block kept its first 191,401
+ *  bytes and a 100,108-byte one arrived whole; agy 1.5.22,
  *  2026-12-02: a 500,096-byte prose block kept its first 191,401 bytes, and
  *  prose blocks of 300k to 1M chars all lost their end; the cut point moves
  *  with the content, so it is no plain byte, word or model-token count).

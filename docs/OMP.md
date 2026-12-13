@@ -2,7 +2,7 @@
 
 This fork runs the Antigravity bridge inside [OMP (oh-my-pi)](https://github.com/can1357/oh-my-pi). Features match upstream; the differences below come from how OMP differs from pi. Install and usage: [README](../README.md).
 
-Tested with OMP 19.4.1 and agy 1.5.22.
+Tested with OMP 19.5.1 and agy 1.5.30.
 
 Settings, logs and session bindings live under OMP's directories: `~/.omp/agent/antigravity-bridge/` and `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/logs/`. Model ids leave out the thinking tier (`antigravity/gemini-3-8-flash`, not `antigravity/gemini-3-8-flash-low`); choose the tier with OMP's thinking level (`:low`, `:high`, …).
 
@@ -40,11 +40,13 @@ Everything else in OMP's default prompt is left out because agy cannot follow it
 
 OMP sends your latest message, plus any notices it attached after it, as the prompt (compacting `mcp__*` entries in OMP's `tool-command-mount-notice` `<system-notice>` into one summary line so large MCP servers do not exhaust the ACP message budget on Turn 1). With `digest: on` (the default), the earlier conversation reaches agy as a context summary, which does not repeat that message. After `/compact` or a branch return, OMP's summary goes into the context summary rather than the prompt.
 
-On the ACP engine one turn travels as one message, and agy 1.5.22 cuts a message past roughly 190,000 bytes of prose, its end included, so the question at the end would be lost. The bridge keeps each message within 96,000 bytes (as many characters of English text, fewer of scripts that take several bytes per character): the context summary shrinks to the room the system prompt and your message leave, and a `/handoff` may use the whole budget for it. A message longer than the budget by itself (your text plus the system prompt or tool results sent with it) is still sent, without a context summary and with a warning. With `handoff: sync`, a session whose history no longer fits one message (or 3 MiB once its images are counted) switches to the context summary until it is compacted; when that switch starts a new agy conversation, the summary may fill the whole message, since it is all that conversation knows.
+On the ACP engine one turn travels as one message, and agy (measured on 1.5.22 and again on 1.5.30) cuts a message past roughly 190,000 bytes of prose, its end included, so the question at the end would be lost. The bridge keeps each message within 96,000 bytes (as many characters of English text, fewer of scripts that take several bytes per character): the context summary shrinks to the room the system prompt and your message leave, and a `/handoff` may use the whole budget for it. A message longer than the budget by itself (your text plus the system prompt or tool results sent with it) is still sent, without a context summary and with a warning. With `handoff: sync`, a session whose history no longer fits one message (or 3 MiB once its images are counted) switches to the context summary until it is compacted; when that switch starts a new agy conversation, the summary may fill the whole message, since it is all that conversation knows.
 
 ### OMP's own tools
 
 On the ACP engine agy calls OMP's file tools directly, as upstream does with pi's: `read`, `bash`, `edit`, `write`, `grep`, `find` and OMP's `glob`; on stream-json it uses its own file tools instead. OMP's other builtins that only run inside OMP, such as `ask`, `task`, `todo`, `wait`, `lsp`, `eval`, `web_search`, `ast_edit`, `debug`, `context_notes`, `memory_edit`, `goal` and `yield`, are listed in `bridge_tool_info` and run through `bridge_call_tool` on both engines (`/agy bridge all` or `codemode`). `checkpoint`, `rewind` and `new_context` are never offered, because they rewrite OMP's transcript while agy keeps its own copy of the conversation. A bridged `task` call gets two minutes before it hands agy a poll handle, like other subagent tools.
+
+OMP runs a `bash` command in the foreground for up to 60 seconds and then moves it to the background, so a longer command agy runs through the bridge returns `[backgrounded as <job> …; result arrives as follow-up]` instead of its output. agy can collect the result with OMP's `wait` tool through `bridge_call_tool`, or end its turn: OMP then sends the job's completion notice as the next message, and the bridge passes it to agy.
 
 ### Skills
 

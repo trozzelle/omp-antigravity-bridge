@@ -47,7 +47,8 @@ import { ACP_DIGEST_UNCAPPED, ACP_MESSAGE_BUDGET_BYTES, acpDigestFit } from "./a
 import type { SessionSyncState } from "./history-sync.js";
 import { OutboundFrameBudgetError, packPromptFrame, toFrameImages } from "./acp/frame-pack.js";
 import { SessionStore, type AgySession } from "./sessions.js";
-import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
+import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage, STRICT_SIGNATURE } from "./quota-notice.js";
+import { quotaMemoArm, quotaMemoRemaining } from "./quota-memo.js";
 import { authErrorMessage, detectAuthNotice, detectStrictAuthNotice, isAuthErrorMessage } from "./auth-state.js";
 import { detectExecutorNotice, executorErrorMessage } from "./executor-notice.js";
 import { redactText } from "./redact.js";
@@ -3229,6 +3230,12 @@ async function runTurnDriver(
 			? detectStrictQuotaNotice(tailText) || detectStrictQuotaNotice(outcome.response)
 			: detectQuotaNotice(outcome.response);
 		if (quota) {
+			// Arming requires the agy signature (shared by every known agy copy):
+			// a loose shape match that is really quoted prose must settle as the
+			// old one-turn error, not block the model for the quoted window.
+			if (quota.resetsIn && STRICT_SIGNATURE.test(`${tailText}\n${outcome.response}`)) {
+				quotaMemoArm(model.id, quota.resetsIn);
+			}
 			deps.log?.("turn-error", { reason: "quota-exhausted", resetsIn: quota.resetsIn ?? null }, "error");
 			finalize(stream, blocks, "error", quotaErrorMessage(quota));
 			return;
@@ -3579,6 +3586,20 @@ export function createStreamSimple(
 			const partial = newAssistant(model);
 			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
 			finalize(stream, blocks, "stop");
+			return stream;
+		}
+
+		// Issue #61: a live quota-reset memo fails the attempt before any agy
+		// spawn, with the identical retryable wording so pi's retry
+		// classification and provider failover are unchanged. Pending parks
+		// bypass the memo: their toolResult continuations must reach agy to
+		// resolve, or the park strands until its timeout.
+		const memoReset = (deps.roundTrips?.pendingIds.length ?? 0) === 0 ? quotaMemoRemaining(model.id) : undefined;
+		if (memoReset) {
+			deps.log?.("turn-error", { reason: "quota-exhausted", resetsIn: memoReset }, "error");
+			const partial = newAssistant(model);
+			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
+			finalize(stream, blocks, "error", `${quotaErrorMessage({ resetsIn: memoReset })}; restart pi to force a fresh attempt`);
 			return stream;
 		}
 
