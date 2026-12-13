@@ -181,19 +181,20 @@ export function shipDigestTurn(input: DigestShipmentInput): DigestShipmentResult
 	// transcript the bridge serialized).
 	const acpPrompt = input.engine === "acp" ? input.composePrompt("") : undefined;
 	const acpPromptBytes = acpPrompt === undefined ? 0 : Buffer.byteLength(acpPrompt, "utf8");
+	// (OMP) A fresh conversation behind a compaction knows only what the
+	// digest tells it: undefined for every other turn, and under pi.
+	const freshCompactionCap = ompFreshCompactionDigestCap({
+		ephemeral: input.ephemeral,
+		bound: input.bound,
+		compactionHandoff: input.compactionHandoff,
+		hasCompactionSummary: input.hasCompactionSummary,
+	});
 	const acpCap =
 		input.handoffDigestCap ??
 		// A fresh conversation that knows only what the digest tells it
 		// gets the whole message, not the per-turn cap: a sync fallback,
 		// and (OMP) one behind a compaction.
-		(input.syncFreshFallback
-			? ACP_DIGEST_UNCAPPED
-			: (ompFreshCompactionDigestCap({
-					ephemeral: input.ephemeral,
-					bound: input.bound,
-					compactionHandoff: input.compactionHandoff,
-					hasCompactionSummary: input.hasCompactionSummary,
-				}) ?? input.acpDigestMaxChars));
+		(input.syncFreshFallback ? ACP_DIGEST_UNCAPPED : (freshCompactionCap ?? input.acpDigestMaxChars));
 	const acpMaxChars = acpPrompt === undefined ? null : input.acpDigest.chars(acpPromptBytes, acpCap);
 	const acpPromptFull = acpPrompt !== undefined && acpMaxChars === null;
 	// Only text past the budget risks agy's cut; text that fits but leaves
@@ -206,10 +207,18 @@ export function shipDigestTurn(input: DigestShipmentInput): DigestShipmentResult
 	// agy's server-side prompt cache. So does ACP prompt text that fills
 	// the message by itself: the window is skipped on purpose.
 	const wantDigest = input.digestWanted && !acpPromptFull;
+	// stream-json behind a compaction: the whole prompt under the silent-drop
+	// cap instead of the per-turn cap; the final-text fit below trims the
+	// digest to whatever the framing and notes leave.
+	const streamJsonRoom = input.streamJsonPromptCap - promptBytes;
 	const maxChars =
 		acpPrompt !== undefined
 			? acpMaxChars
-			: input.digestMaxCharsForEngine(input.engine, promptBytes, input.acpDigestMaxChars);
+			: freshCompactionCap !== undefined
+				? streamJsonRoom > 0
+					? streamJsonRoom
+					: null
+				: input.digestMaxCharsForEngine(input.engine, promptBytes, input.acpDigestMaxChars);
 	const buildDigest = acpPrompt !== undefined ? input.acpDigest.builder(acpPromptBytes) : input.buildContextDigestResult;
 	// A late delivery into a conversation agy already holds stays digest-less
 	// (the digest would re-send context agy has); into a fresh conversation

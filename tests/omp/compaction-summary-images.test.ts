@@ -19,7 +19,6 @@ import { __setHostForTests } from "../../src/omp/host.js";
 import { ompHandoffBody } from "../../src/omp/oneshot.js";
 import {
 	STREAM_JSON_PROMPT_CAP,
-	STREAM_JSON_PROMPT_MARGIN,
 	ToolRoundTrips,
 	buildContextDigestResult,
 	compactionFingerprint,
@@ -347,9 +346,10 @@ describe("a digest too small to explain the pages", () => {
 	});
 
 	it("on stream-json, stages nothing and does not record the summary as delivered", async () => {
-		// Budget left for the digest: a few characters.
+		// Budget left for the digest: a few characters (a fresh conversation
+		// behind a compaction gets the whole prompt under the cap).
 		const room = 80;
-		const prompt = userBytes(STREAM_JSON_PROMPT_CAP - STREAM_JSON_PROMPT_MARGIN - room);
+		const prompt = userBytes(STREAM_JSON_PROMPT_CAP - room);
 		const { request, store, key } = await runTurn({
 			engine: "stream-json",
 			messages: [snapSummary(), ompAssistant("Resumed."), ompUser(prompt)],
@@ -440,6 +440,29 @@ describe("stream-json prompt budget with many pages", () => {
 		const { request } = await runTurn({ engine: "stream-json", messages });
 		expect(request.prompt).toContain("staged in order");
 		expect(bytes(request.prompt)).toBeLessThanOrEqual(STREAM_JSON_PROMPT_CAP);
+	});
+});
+
+describe("a fresh stream-json conversation behind a compaction", () => {
+	const longSummary = () => summaryMessage([text(`Prior model work/tool state available.\n\n<summary>\n${"s".repeat(46_000)}\n</summary>`)]);
+
+	it("gets the whole prompt under the silent-drop cap, not the per-turn cap", async () => {
+		const { request } = await runTurn({ engine: "stream-json", messages: [longSummary(), ompAssistant("Resumed."), ompUser("next")] });
+		expect(bytes(request.prompt)).toBeGreaterThan(20_000);
+		expect(bytes(request.prompt)).toBeLessThanOrEqual(STREAM_JSON_PROMPT_CAP);
+		expect(request.prompt.endsWith("next")).toBe(true);
+	});
+
+	it("keeps the per-turn cap under pi", async () => {
+		__setHostForTests("pi");
+		const summary = {
+			role: "user",
+			content: [{ type: "text", text: `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${"s".repeat(46_000)}\n</summary>` }],
+			timestamp: 1,
+		};
+		const { request } = await runTurn({ engine: "stream-json", rotated: false, messages: [summary, ompAssistant("Resumed."), ompUser("next")] });
+		expect(bytes(request.prompt)).toBeGreaterThan(7_000);
+		expect(bytes(request.prompt)).toBeLessThan(10_000);
 	});
 });
 
