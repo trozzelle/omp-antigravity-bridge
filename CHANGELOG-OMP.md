@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: tested with OMP 19.6.0 (CI installs it): the requests OMP sends the provider match 19.5.1 apart from one new `git://` line in the system prompt, and a snapcompact summary arrives in the same shape (packaging, docs)
 
 ## v1.23.2-omp.4 - 2026-12-13
 
