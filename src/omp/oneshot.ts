@@ -10,7 +10,7 @@
 
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { ACP_DIGEST_UNCAPPED } from "../acp/message-budget.js";
-import { contextTools, isOmpCompactionSummary } from "./context.js";
+import { contextTools, isOmpCompactionSummary, isOmpSnapcompactSummary } from "./context.js";
 import { isOmpHost } from "./host.js";
 
 /** An OMP call outside the agent loop: no tools and no `getToolContext`
@@ -31,7 +31,7 @@ export function isSideTurnSession(sessionId: string | undefined): boolean {
  *  undefined for any other text. The intro sentence itself mentions
  *  `<handoff>`, so only tags on their own lines count. */
 export function ompHandoffBody(text: string): string | undefined {
-	if (!isOmpCompactionSummary(text)) return undefined;
+	if (!isOmpCompactionSummary(text) || isOmpSnapcompactSummary(text)) return undefined;
 	const open = text.indexOf("\n<handoff>\n");
 	const close = text.lastIndexOf("\n</handoff>");
 	if (open < 0 || close <= open) return undefined;

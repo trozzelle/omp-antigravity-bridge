@@ -84,3 +84,30 @@ export function acpDigestFit(preamble: string, separator: string, build: DigestB
 		block: (digest) => `${preamble}${separator}${digest}`,
 	};
 }
+
+/** Fit a digest against the text that actually ships. Notes added after the
+ *  digest is built (a list of staged paths, an omission notice, an inline
+ *  system prompt) change what ships, so a budget predicted from the parts
+ *  misses them. This composes the real turn, measures it, and when it is
+ *  over `limit` asks `shrink` for a smaller digest, a few times; a digest
+ *  that still does not fit is dropped and the turn ships without one (a
+ *  prompt that fills the message alone keeps its existing rules).
+ *  `first` is the initial digest, `shrink(prev, overflowBytes)` the next one
+ *  (undefined for none left), `compose` the shipped turn for a digest. */
+export function fitDigestToFinalText<D, T>(opts: {
+	limit: number;
+	first: D | undefined;
+	shrink: (prev: D, overflowBytes: number) => D | undefined;
+	compose: (digest: D | undefined) => T;
+	bytes: (composed: T) => number;
+	attempts?: number;
+}): { digest: D | undefined; composed: T } {
+	let digest = opts.first;
+	for (let attempt = 0; digest !== undefined; attempt++) {
+		const composed = opts.compose(digest);
+		const over = opts.bytes(composed) - opts.limit;
+		if (over <= 0) return { digest, composed };
+		digest = attempt + 1 >= (opts.attempts ?? 4) ? undefined : opts.shrink(digest, over);
+	}
+	return { digest: undefined, composed: opts.compose(undefined) };
+}

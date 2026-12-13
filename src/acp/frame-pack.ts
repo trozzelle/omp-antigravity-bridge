@@ -44,8 +44,10 @@ export interface FrameImage extends PromptImage {
 export interface PackPromptFrameOptions {
 	/** False when the engine has no file-reading tool: images cannot be staged. */
 	canReadFiles: boolean;
-	/** Re-render the context block after a history image leaves the frame. */
-	renderContextBlock?: (offloaded: ReadonlyMap<string, StagedImageRef>) => PromptContextBlock | undefined;
+	/** Re-render the context block after a history image leaves the frame.
+	 *  `removed` counts the images that left it (offloaded or omitted), oldest
+	 *  first: history images in order, then the request's. */
+	renderContextBlock?: (offloaded: ReadonlyMap<string, StagedImageRef>, removed: number) => PromptContextBlock | undefined;
 }
 
 export interface PackedPromptFrame {
@@ -169,7 +171,7 @@ export function packPromptFrame(
 				omitted++;
 			}
 		}
-		if (options.renderContextBlock) contextBlock = options.renderContextBlock(refs) ?? contextBlock;
+		if (options.renderContextBlock) contextBlock = options.renderContextBlock(refs, offloaded + omitted) ?? contextBlock;
 		const packed = compose();
 		const exact = measurePromptFrame(packed);
 		if (exact <= OUTBOUND_FRAME_BUDGET_BYTES) return { ...packed, offloaded, omitted };
