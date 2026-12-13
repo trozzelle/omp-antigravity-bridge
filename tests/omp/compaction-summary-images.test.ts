@@ -55,7 +55,9 @@ afterEach(() => {
 	__setHostForTests(undefined);
 	if (realTmpdir === undefined) delete process.env.TMPDIR;
 	else process.env.TMPDIR = realTmpdir;
-	fs.rmSync(stageRoot, { recursive: true, force: true });
+	// Teardown only: a transient ENOTEMPTY on a CI runner's /tmp must not fail
+	// a test whose assertions passed.
+	fs.rmSync(stageRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 /** Every image file staged under this test's isolated temp dir. */
 const stagedFiles = (): string[] =>
