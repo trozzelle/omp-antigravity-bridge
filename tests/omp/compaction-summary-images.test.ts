@@ -46,18 +46,20 @@ afterAll(() => {
 // real tmp clean and lets tests look at exactly what was staged.
 const realTmpdir = process.env.TMPDIR;
 let stageRoot = "";
+// Each session's store file sits under the stage root too; its writes are
+// async (temp file + rename), so they must land before the root is removed.
+const stores: SessionStore[] = [];
 beforeEach(() => {
 	__setHostForTests("omp");
 	stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-summary-images-stage-"));
 	process.env.TMPDIR = stageRoot;
 });
-afterEach(() => {
+afterEach(async () => {
 	__setHostForTests(undefined);
 	if (realTmpdir === undefined) delete process.env.TMPDIR;
 	else process.env.TMPDIR = realTmpdir;
-	// Teardown only: a transient ENOTEMPTY on a CI runner's /tmp must not fail
-	// a test whose assertions passed.
-	fs.rmSync(stageRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+	await Promise.all(stores.splice(0).map((s) => s.flush()));
+	fs.rmSync(stageRoot, { recursive: true, force: true });
 });
 /** Every image file staged under this test's isolated temp dir. */
 const stagedFiles = (): string[] =>
@@ -190,6 +192,7 @@ class ParkingDriver extends FakeDriver {
 function session(setup: TurnSetup = {}) {
 	const engine = setup.engine ?? "acp";
 	const store = new SessionStore(tmpStorePath());
+	stores.push(store);
 	const key = engine === "acp" ? `sid:${SID}@acp` : `sid:${SID}`;
 	const pending = new Set<string>();
 	const initial = (setup.messages ?? [snapSummary(), ompAssistant("Resumed."), ompUser("What did we archive?")]) as unknown as Message[];
