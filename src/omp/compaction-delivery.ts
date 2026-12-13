@@ -7,8 +7,13 @@
 // starts empty) use the same policy; pi keeps its per-turn cap.
 // Run: npm test
 
+import type { Message } from "@earendil-works/pi-ai";
+import type { PromptImage } from "../acp/frame-pack.js";
 import { ACP_DIGEST_UNCAPPED } from "../acp/message-budget.js";
 import { isOmpHost } from "./host.js";
+import { imageBlocks, imagesIdentity, summaryPagesNote, summaryPagesWithheldNote } from "../acp/summary-images.js";
+import type { AgySession, SessionStore } from "../sessions.js";
+import { isOmpSnapcompactSummary } from "./context.js";
 
 /** ACP digest cap for a fresh conversation behind a compaction: uncapped (the
  *  room left in the message bounds it). Undefined for every other call, and
@@ -30,9 +35,22 @@ export function ompFreshCompactionDigestCap(state: {
  *  the bridged `read` tool, which only a catalog that lists it can call
  *  (`readBridged`: the live bridge catalog; stream-json's default catalog and
  *  ACP's `mcp` and `codemode` modes leave it out). Unchanged under pi. */
-export function ompCanReadStagedFiles(bridgeToolsOn: boolean, toolChoice: unknown, readBridged = true): boolean {
+export function ompCanReadStagedFiles(
+	bridgeToolsOn: boolean,
+	toolChoice: unknown,
+	readBridged: boolean | ((name: string) => boolean) = true,
+): boolean {
 	if (!bridgeToolsOn) return false;
-	return !isOmpHost() || (toolChoice !== "none" && readBridged);
+	if (!isOmpHost()) return true;
+	if (toolChoice === "none") return false;
+	if (typeof readBridged === "function") {
+		try {
+			return readBridged("read");
+		} catch {
+			return true;
+		}
+	}
+	return readBridged;
 }
 
 // A compaction summary that has not reached its conversation yet. The one-shot
@@ -59,4 +77,98 @@ export function ompSettleCompactionHandoff(latch: Set<string> | undefined, key: 
 	if (!isOmpHost()) return;
 	if (pending && summaryUndelivered) latch.add(owedKey);
 	else latch.delete(owedKey);
+}
+
+/** Image pages of a compaction summary: only OMP's snapcompact archive
+ *  carries any. Under pi, or in any other message the compaction detector
+ *  matches (a question quoting the summary wording), images are the user's
+ *  own and travel as request images. */
+export function ompSummaryPages(content: unknown, rawText: string): PromptImage[] {
+	return isOmpSnapcompactSummary(rawText) ? imageBlocks(content) : [];
+}
+
+/** Fingerprint suffix for a snapcompact summary's image pages ("" for none
+ *  or under pi): two archives with identical text and different pages keep
+ *  distinct identities. */
+export function ompSummaryImagesSuffix(content: unknown, rawText: string): string {
+	const pages = ompSummaryPages(content, rawText);
+	const id = pages.length > 0 ? imagesIdentity(content) : "";
+	return id ? `:${id}` : "";
+}
+
+/** Summary image payload and digest note for a compaction summary message.
+ *  Under pi, returns no images and an empty note. */
+export function ompPrepareSummaryImages(
+	content: unknown,
+	rawText: string,
+	omitSummaryImages: boolean,
+): { summaryImages: PromptImage[]; imageNote: string } {
+	const pages = ompSummaryPages(content, rawText);
+	const withheld = omitSummaryImages && pages.length > 0;
+	const summaryImages = omitSummaryImages ? [] : pages;
+	const imageNote =
+		summaryImages.length > 0
+			? summaryPagesNote(summaryImages.length)
+			: withheld
+				? summaryPagesWithheldNote(pages.length)
+				: "";
+	return { summaryImages, imageNote };
+}
+
+/** Per-turn bookkeeping for a pending compaction handoff and its owed summary:
+ *  tracks `settleSummaryId`, updates the handoff latch on settle, and claims an
+ *  owed summary immediately when a bound turn parks. */
+export interface CompactionDeliveryTracker {
+	readonly summaryOwed: boolean;
+	settleSummaryId: string | undefined;
+	recordShipped(digestFinal: string, summaryIncomplete: boolean): void;
+	settleHandoff(): void;
+	settleOnPark(store: SessionStore, existing: AgySession | null | undefined, parkedConv: string): void;
+}
+
+export function createCompactionDeliveryTracker(opts: {
+	ephemeral: boolean;
+	latch: Set<string> | undefined;
+	key: string;
+	messages: Message[];
+	initialSummaryId: string | undefined;
+	findLastCompactionIdx: (messages: Message[]) => number;
+	compactionFingerprint: (m: Message) => string;
+}): CompactionDeliveryTracker {
+	const summaryOwed = !opts.ephemeral && ompSummaryOwed(opts.latch, opts.key);
+	let settleSummaryId = opts.initialSummaryId;
+	const settleHandoff = (): void => {
+		// A settle that binds the conversation spends the one-shot compaction
+		// handoff. Under OMP a summary this turn did not deliver (settleSummaryId
+		// still names an older one) stays owed to the binding for a later turn.
+		const idx = isOmpHost() ? opts.findLastCompactionIdx(opts.messages) : -1;
+		const undelivered = idx >= 0 && settleSummaryId !== opts.compactionFingerprint(opts.messages[idx]);
+		ompSettleCompactionHandoff(opts.latch, opts.key, undelivered);
+	};
+	return {
+		summaryOwed,
+		get settleSummaryId() {
+			return settleSummaryId;
+		},
+		set settleSummaryId(id: string | undefined) {
+			settleSummaryId = id;
+		},
+		recordShipped(digestFinal, summaryIncomplete) {
+			// The delivered summary id persists only when a digest actually shipped
+			// WHOLE: late/resume/budget-skipped/incomplete turns keep the previous id.
+			if (digestFinal && !summaryIncomplete) {
+				const deliveredIdx = opts.findLastCompactionIdx(opts.messages);
+				settleSummaryId = deliveredIdx >= 0 ? opts.compactionFingerprint(opts.messages[deliveredIdx]) : undefined;
+			}
+		},
+		settleHandoff,
+		settleOnPark(store, existing, parkedConv) {
+			// A park proves the digest reached the bound conversation: an owed
+			// summary it carried is delivered now, not when the turn settles.
+			if (summaryOwed && existing && parkedConv === existing.conversationId) {
+				store.set(opts.key, { ...(store.get(opts.key) ?? existing), digestSummaryId: settleSummaryId });
+				settleHandoff();
+			}
+		},
+	};
 }
