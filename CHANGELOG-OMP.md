@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.23.2-omp.4 - 2026-12-13
+
+Upstream base: 1.23.2.
+
 - omp: the digest fit and compaction-summary delivery bookkeeping move out of `src/provider.ts` into `src/omp/digest-shipment.ts` and `src/omp/compaction-delivery.ts`, shrinking the fork's changes to upstream's files; behaviour is unchanged (provider)
 
 ## v1.23.2-omp.3 - 2026-12-13
