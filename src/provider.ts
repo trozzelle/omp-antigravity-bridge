@@ -43,10 +43,9 @@ import { COMPACT_RETURN_SENTENCE } from "./lean-agent.js";
 import { PROMPT_APPEND_CAP, readPromptAppendix } from "./prompt-append.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync, MessageBudgetError } from "./acp/history-sync.js";
-import { ACP_DIGEST_UNCAPPED, ACP_MESSAGE_BUDGET_BYTES, acpDigestFit, acpMessageBytes, fitDigestToFinalText } from "./acp/message-budget.js";
+import { ACP_DIGEST_UNCAPPED, ACP_MESSAGE_BUDGET_BYTES, acpDigestFit } from "./acp/message-budget.js";
 import type { SessionSyncState } from "./history-sync.js";
 import { OutboundFrameBudgetError, packPromptFrame, toFrameImages } from "./acp/frame-pack.js";
-import { packWithSummaryImages, summaryImageNote, summaryPagesNote, summaryPagesWithheldNote } from "./acp/summary-images.js";
 import { SessionStore, type AgySession } from "./sessions.js";
 import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage, STRICT_SIGNATURE } from "./quota-notice.js";
 import { quotaMemoArm, quotaMemoRemaining } from "./quota-memo.js";
@@ -72,7 +71,20 @@ import {
 } from "./omp/context.js";
 import { ompApprovalToolCall } from "./omp/approval-tool.js";
 import { isOmpHost } from "./omp/host.js";
-import { ompCanReadStagedFiles, ompFreshCompactionDigestCap, ompSettleCompactionHandoff, ompSummaryOwed } from "./omp/compaction-delivery.js";
+import {
+	createCompactionDeliveryTracker,
+	ompCanReadStagedFiles,
+	ompFreshCompactionDigestCap,
+	ompPrepareSummaryImages,
+	ompSummaryImagesSuffix,
+} from "./omp/compaction-delivery.js";
+import {
+	createAcpFallbackVariant,
+	packFreshDigest,
+	shipDigestTurn,
+	type FreshDigestContext,
+	type TurnShipment,
+} from "./omp/digest-shipment.js";
 import { isEphemeralCall, ompHandoffBody, ompHandoffDigestCap, withOneshotSystemPrompt } from "./omp/oneshot.js";
 import { isOmpDelegationTool } from "./omp/tool-catalog.js";
 import { ompReexecArgs } from "./omp/native-reexec.js";
@@ -601,37 +613,15 @@ export function findLastCompactionIdx(messages: Message[]): number {
 	 front, so index identity would swallow the second compaction; this id
 	 ships a new summary exactly once. */
 export function compactionFingerprint(m: Message): string {
-	const text = stripCompactionWrapping(blocksToText(m.content));
+	const rawText = blocksToText(m.content);
+	const text = stripCompactionWrapping(rawText);
 	let hash = 0x811c9dc5;
 	for (let i = 0; i < text.length; i++) {
 		hash ^= text.charCodeAt(i);
 		hash = Math.imul(hash, 0x01000193);
 	}
 	const id = `${text.length}:${(hash >>> 0).toString(16)}`;
-	// Two snapcompact archives with the same text but different pages are
-	// different summaries; every other summary keeps its plain id.
-	const pages = summaryPages(m).length > 0 ? imagesIdentity(m.content) : "";
-	return pages ? `${id}:${pages}` : id;
-}
-
-const imagesIdentityCache = new WeakMap<object, string>();
-
-/** Count and content hash of a message's images in order ("" for none). Cached
- *  per content array: the pages run to megabytes and the fingerprint is
- *  computed on every turn. */
-function imagesIdentity(content: unknown): string {
-	if (!Array.isArray(content)) return "";
-	const cached = imagesIdentityCache.get(content);
-	if (cached !== undefined) return cached;
-	const images = imageBlocks(content);
-	let identity = "";
-	if (images.length > 0) {
-		const h = createHash("sha256");
-		for (const img of images) h.update(img.mimeType).update("\0").update(img.data).update("\0");
-		identity = `p${images.length}.${h.digest("hex").slice(0, 16)}`;
-	}
-	imagesIdentityCache.set(content, identity);
-	return identity;
+	return id + ompSummaryImagesSuffix(m.content, rawText);
 }
 
 /** Build a delta digest of pi-side context agy was not spawned for: the most
@@ -703,11 +693,9 @@ export function buildContextDigestResult(
 	if (compactionIdx >= 0) {
 		const summaryMessage = messages[compactionIdx];
 		if (compactionFingerprint(summaryMessage) !== opts.seenSummaryId) {
-			const pages = summaryPages(summaryMessage);
-			const withheld = opts.omitSummaryImages === true && pages.length > 0;
-			summaryImages = opts.omitSummaryImages ? [] : pages;
-			imageNote = summaryImages.length > 0 ? summaryPagesNote(summaryImages.length) : withheld ? summaryPagesWithheldNote(pages.length) : "";
-			summaryPart = `[pi compaction summary]\n${imageNote}${stripCompactionWrapping(blocksToText(summaryMessage.content))}`;
+			const rawSummary = blocksToText(summaryMessage.content);
+			({ summaryImages, imageNote } = ompPrepareSummaryImages(summaryMessage.content, rawSummary, opts.omitSummaryImages === true));
+			summaryPart = `[pi compaction summary]\n${imageNote}${stripCompactionWrapping(rawSummary)}`;
 		}
 	}
 
@@ -807,37 +795,6 @@ export function buildContextDigestResult(
 		...(summaryPart && summaryImages.length > 0 ? { summaryImages } : {}),
 		...(summaryDeferred ? { summaryDeferred } : {}),
 	};
-}
-
-/** The image blocks of a message's content, in order. */
-function imageBlocks(content: unknown): Array<{ data: string; mimeType: string }> {
-	if (!Array.isArray(content)) return [];
-	const images: Array<{ data: string; mimeType: string }> = [];
-	for (const b of content) {
-		if (typeof b !== "object" || b === null || !("type" in b) || b.type !== "image") continue;
-		if (!("data" in b) || typeof b.data !== "string" || !("mimeType" in b) || typeof b.mimeType !== "string") continue;
-		images.push({ data: b.data, mimeType: b.mimeType });
-	}
-	return images;
-}
-
-/** Image pages of a compaction summary: only OMP's snapcompact archive
- *  carries any. Under pi, or in any other message the compaction detector
- *  matches (a question quoting the summary wording), images are the user's
- *  own and travel as request images. */
-function summaryPages(m: Message): Array<{ data: string; mimeType: string }> {
-	return isOmpSnapcompactSummary(blocksToText(m.content)) ? imageBlocks(m.content) : [];
-}
-
-/** One turn as it ships: prompt text, ACP's context block and images, and
- *  its size against the engine's text limit. `pagesLost` counts the summary
- *  pages that did not reach the model. */
-interface TurnShipment {
-	prompt: string;
-	contextBlock?: { uri: string; text: string };
-	images?: Array<{ data: string; mimeType: string }>;
-	bytes: number;
-	pagesLost: number;
 }
 
 export function buildContextDigest(
@@ -2176,9 +2133,15 @@ async function runTurnDriver(
 	let existing = ephemeral ? null : store.get(key);
 	const compactionHandoff =
 		!ephemeral && !existing?.conversationId && Boolean(deps.pendingCompactionHandoff?.has(key));
-	// OMP: a compaction summary an earlier turn on this binding could not
-	// deliver (see ompSettleCompactionHandoff) keeps the digest on for it.
-	const summaryOwed = !ephemeral && ompSummaryOwed(deps.pendingCompactionHandoff, key);
+	const compactionDelivery = createCompactionDeliveryTracker({
+		ephemeral,
+		latch: deps.pendingCompactionHandoff,
+		key,
+		messages: context.messages,
+		initialSummaryId: existing?.digestSummaryId,
+		findLastCompactionIdx,
+		compactionFingerprint,
+	});
 	const messageCount = context.messages.length;
 	// The caller runs no tool loop for this call (OMP's /handoff passes
 	// toolChoice "none"): a parked bridge call would end the reply with a
@@ -2193,17 +2156,6 @@ async function runTurnDriver(
 	// fingerprint validates next turn's delta window, and the compaction
 	// index suppresses summary re-injection once this turn delivered it.
 	const settleBoundary = boundaryFingerprint(context.messages[messageCount - 1]);
-	// Summary id carried forward from the record; the gate below overwrites it
-	// only when a digest actually ships, so skipped turns never lose it.
-	let settleSummaryId = existing?.digestSummaryId;
-	// A settle that binds the conversation spends the one-shot compaction
-	// handoff. Under OMP a summary this turn did not deliver (settleSummaryId
-	// still names an older one) stays owed to the binding for a later turn.
-	const settleCompactionHandoff = (): void => {
-		const idx = isOmpHost() ? findLastCompactionIdx(context.messages) : -1;
-		const undelivered = idx >= 0 && settleSummaryId !== compactionFingerprint(context.messages[idx]);
-		ompSettleCompactionHandoff(deps.pendingCompactionHandoff, key, undelivered);
-	};
 	// Settle writes (both store.set paths) use these: they default to normal
 	// advance semantics and the digest build overrides them when a wanted
 	// digest failed to ship (see the delivery invariant at the build site).
@@ -2380,29 +2332,7 @@ async function runTurnDriver(
 		}
 		return `\n\n${buildImageNote(staged.paths)}`;
 	};
-	// stream-json takes no image blocks: a digest's summary images are staged
-	// to files like the user's, under their own note. ACP sends them inline.
-	// The fit below composes the turn several times: stage the pages once.
-	let stagedSummary: { count: number; note: string; failed: boolean } | undefined;
-	const stageSummaryImageNote = (imgs: Array<{ data: string; mimeType: string }>): { note: string; failed: boolean } => {
-		if (deps.engine === "acp" || imgs.length === 0) return { note: "", failed: false };
-		if (stagedSummary?.count === imgs.length) return stagedSummary;
-		const staged = stagePromptImages(imgs);
-		if (!staged) deps.log?.("turn-warning", { reason: "summary-image-staging-failed", count: imgs.length }, "warn");
-		stagedSummary = { count: imgs.length, note: summaryImageNote(imgs.length, staged?.paths ?? null), failed: !staged };
-		return stagedSummary;
-	};
-	// An oversized ACP frame offloads images to disk and points the model at
-	// them; with no bridged tools nobody can read a staged path (issue #56).
-	// The notes name the bridged `read` tool: under OMP the live catalog has to
-	// list it (see ompCanReadStagedFiles).
-	let readBridged = true;
-	try {
-		readBridged = deps.catalogHasTool?.("read") ?? true;
-	} catch {
-		readBridged = true;
-	}
-	const canReadFiles = ompCanReadStagedFiles(config.bridgeTools !== "none", options?.toolChoice, readBridged);
+	const canReadFiles = ompCanReadStagedFiles(config.bridgeTools !== "none", options?.toolChoice, deps.catalogHasTool);
 	// ACP carries summary pages as inline images; stream-json only as staged files.
 	const summaryPagesReadable = deps.engine === "acp" || canReadFiles;
 
@@ -2658,7 +2588,7 @@ async function runTurnDriver(
 		if (toolsDisabled && deliveredPrompt) deliveredPrompt += `\n\n${TOOLS_DISABLED_NOTE}`;
 		// A truncated run ships alone (see wantDigest below); resolved here
 		// because the sync session-load hook runs before the digest flow.
-		const digestWanted = (config.digest || compactionHandoff || compactionResume || summaryOwed) && !runTruncated;
+		const digestWanted = (config.digest || compactionHandoff || compactionResume || compactionDelivery.summaryOwed) && !runTruncated;
 		// The system prompt and the digest-less prompt text serve up to three
 		// variants (sync, as-if-fresh, the turn's own): build each once.
 		let contextSys: { text: string | undefined } | undefined;
@@ -2692,39 +2622,14 @@ async function runTurnDriver(
 			const sys = config.systemPrompt ? systemPromptText() : undefined;
 			return { sys, prompt: promptText(sys) + stageImageNote(imgs) };
 		};
-		// A fresh conversation behind a compaction knows only the digest, so the
-		// fallback for a failed session load gets the same room as one opened
-		// directly (the sync fallback passes its own cap).
-		const freshCap = ompFreshCompactionDigestCap({ ephemeral, bound: false, compactionHandoff, hasCompactionSummary }) ?? config.acp.digestMaxChars;
-		const buildFreshDigest = (prompt: string, cap: number, reserve: number): DigestResult | undefined => {
-			if (!digestWanted) return undefined;
-			const promptBytes = Buffer.byteLength(prompt, "utf8") + reserve;
-			const maxChars = acpDigest.chars(promptBytes, cap);
-			if (maxChars === null) return undefined;
-			const built = acpDigest.builder(promptBytes)(context.messages, 0, {
-				bound: false,
-				maxChars,
-				end: run.runStart,
-				includeLast: compactionResume,
-			});
-			return built.text && acpDigest.fits(built.text, promptBytes) ? built : undefined;
-		};
-		// The packed as-if-fresh message, its digest fitted against the final
-		// text like the main request's (`first` is a digest already built).
-		const packFresh = (prompt: string, imgs: Array<{ data: string; mimeType: string }>, cap: number, first?: DigestResult) => {
-			let reserve = 0;
-			return fitDigestToFinalText({
-				limit: ACP_MESSAGE_BUDGET_BYTES,
-				first: first ?? buildFreshDigest(prompt, cap, 0),
-				shrink: (_prev, over) => buildFreshDigest(prompt, cap, (reserve += over)),
-				compose: (d) =>
-					packWithSummaryImages(
-						{ prompt, images: imgs, contextBlock: d ? { uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`, text: acpDigest.block(d.text) } : undefined },
-						d?.summaryImages ?? [],
-						canReadFiles,
-					),
-				bytes: (packed) => acpMessageBytes(packed.prompt, packed.contextBlock?.text),
-			}).composed;
+		const freshDigestCtx: FreshDigestContext = {
+			messages: context.messages,
+			messageCount,
+			runStart: run.runStart,
+			compactionResume,
+			digestWanted,
+			canReadFiles,
+			acpDigest,
 		};
 		// --- sync handoff mode (opt-in via AGY_HANDOFF=sync, ACP-only) ---
 		// The checkpoint/plan owns continuity instead of the digest: history
@@ -2877,7 +2782,7 @@ async function runTurnDriver(
 							syncLoadFellBack = true;
 							deps.log?.("sync-budget-fallback", { key, path: "session-load", latched: true, error: err.message }, "warn");
 							// The digest is all the fresh conversation will know: no per-turn cap.
-							const packedFb = packFresh(freshPrompt, syncImages, ACP_DIGEST_UNCAPPED);
+							const packedFb = packFreshDigest(freshDigestCtx, freshPrompt, syncImages, ACP_DIGEST_UNCAPPED);
 							return { prompt: packedFb.prompt, contextBlock: packedFb.contextBlock, images: packedFb.images.length > 0 ? packedFb.images : undefined };
 						}
 					},
@@ -2907,7 +2812,7 @@ async function runTurnDriver(
 					// if no record existed, with the system prompt and an unbound
 					// digest. The settle writes the latched record once agy binds it.
 					existing = null;
-					settleSummaryId = undefined;
+					compactionDelivery.settleSummaryId = undefined;
 					syncFreshFallback = true;
 				} else if (existing) {
 					existing = { ...existing, sync: latchedSync };
@@ -3006,122 +2911,6 @@ async function runTurnDriver(
 				agent = stagedAgentByConversation.get(existing.conversationId);
 			}
 		}
-		const promptBytes = Buffer.byteLength(deliveredPrompt, "utf8");
-		// ACP: the digest block and the prompt text ride one session/prompt
-		// message, and agy cuts a message past the budget, trailing question
-		// included. The digest is the only part the bridge may shrink, so it
-		// gets the room the prompt text (system prompt and late results
-		// included) leaves. Prompt text that fills the message alone still
-		// ships, with a warning (not for one-shot calls, whose material is the
-		// transcript the bridge serialized).
-		const acpPrompt = engine === "acp" && !syncTurn ? composePrompt("") : undefined;
-		const acpPromptBytes = acpPrompt === undefined ? 0 : Buffer.byteLength(acpPrompt, "utf8");
-		const acpCap =
-			ompHandoffDigestCap(context, options) ??
-			// A fresh conversation that knows only what the digest tells it
-			// gets the whole message, not the per-turn cap: a sync fallback,
-			// and (OMP) one behind a compaction.
-			(syncFreshFallback
-				? ACP_DIGEST_UNCAPPED
-				: (ompFreshCompactionDigestCap({
-						ephemeral,
-						bound: Boolean(existing?.conversationId),
-						compactionHandoff,
-						hasCompactionSummary,
-					}) ?? config.acp.digestMaxChars));
-		const acpMaxChars = acpPrompt === undefined ? null : acpDigest.chars(acpPromptBytes, acpCap);
-		const acpPromptFull = acpPrompt !== undefined && acpMaxChars === null;
-		// Only text past the budget risks agy's cut; text that fits but leaves
-		// no room for the digest framing just ships without one.
-		if (acpPromptFull && !ephemeral && acpPromptBytes > ACP_MESSAGE_BUDGET_BYTES) warnAcpMessageOverBudget(deps.log, acpPromptBytes);
-		// A truncated run ships alone: the digest budget is spent, and a
-		// marker-only digest beside a sliced prompt is noise that also breaks
-		// agy's server-side prompt cache. So does ACP prompt text that fills
-		// the message by itself: the window is skipped on purpose.
-		const wantDigest = digestWanted && !acpPromptFull;
-		const maxChars = acpPrompt !== undefined ? acpMaxChars : digestMaxCharsForEngine(engine, promptBytes, config.acp.digestMaxChars);
-		const buildDigest = acpPrompt !== undefined ? acpDigest.builder(acpPromptBytes) : buildContextDigestResult;
-		// A late delivery into a conversation agy already holds stays digest-less
-		// (the digest would re-send context agy has); into a fresh conversation
-		// (post-preempt rotation, #33) the late prompt is the FIRST thing agy
-		// sees, so the digest must ship with it.
-		const digestSkipsLate = late.length > 0 && Boolean(existing?.conversationId);
-		const digestOpts: DigestOptions = {
-			bound: Boolean(existing?.conversationId),
-			seenSummaryId: existing?.digestSummaryId,
-			end: run.runStart,
-			includeLast: compactionResume,
-			omitSummaryImages: !summaryPagesReadable,
-		};
-		const digestRes =
-			!syncTurn && wantDigest && maxChars !== null && !digestSkipsLate && !resume
-				? buildDigest(context.messages, existing ? watermark : 0, { ...digestOpts, maxChars })
-				: undefined;
-		const digest = digestRes?.text ?? "";
-		// Late/stranded image results ride driver.run images (the redelivery
-		// prompt is text-only); user-message images ride them on ACP natively
-		// and staged files on stream-json.
-		const requestImageNote = syncTurn ? "" : stageImageNote(runImages);
-		// What a digest ships as: the whole turn (ACP: the message's prompt and
-		// context block with the frame's offload notes; stream-json: the prompt
-		// with its staged-file notes) and its final size. The digest is fitted
-		// against THIS, the text that goes out, not against a prediction of the
-		// notes that get appended (staged paths, omission notices, inline
-		// system text, request-image notes).
-		// Under pi the digest keeps the check it always had (its own bytes beside
-		// the prompt text, dropped whole when over); the final-text fit is OMP's.
-		const finalFit = isOmpHost();
-		const shipDigest = (res: DigestResult | undefined): TurnShipment => {
-			const text = res?.text ?? "";
-			const pages = res?.summaryImages ?? [];
-			if (acpPrompt !== undefined) {
-				const packed = packWithSummaryImages(
-					{ prompt: acpPrompt, images: runImages, contextBlock: text ? { uri: `urn:pi-bridge:context-digest/${messageCount}`, text: acpDigest.block(text) } : undefined },
-					pages,
-					canReadFiles,
-				);
-				return {
-					prompt: packed.prompt,
-					contextBlock: packed.contextBlock,
-					images: packed.images.length > 0 ? packed.images : undefined,
-					bytes: finalFit ? acpMessageBytes(packed.prompt, packed.contextBlock?.text) : acpMessageBytes(acpPrompt, text ? acpDigest.block(text) : ""),
-					pagesLost: packed.summaryOmitted,
-				};
-			}
-			const stage = stageSummaryImageNote(pages);
-			// With no staged pages the digest's line about them promises nothing.
-			const digestText = stage.failed ? text.replace(summaryPagesNote(pages.length), "") : text;
-			const prompt = composePrompt(digestText) + requestImageNote + stage.note;
-			return {
-				prompt,
-				images: runImages.length > 0 ? runImages : undefined,
-				bytes: finalFit ? Buffer.byteLength(prompt, "utf8") : promptBytes + STREAM_JSON_PROMPT_MARGIN + Buffer.byteLength(text, "utf8"),
-				pagesLost: stage.failed ? pages.length : 0,
-			};
-		};
-		// A smaller digest for a turn that came out `over` bytes too long: ACP
-		// takes the overflow out of the room beside the prompt text, stream-json
-		// scales the character cap by the bytes (a multibyte digest is not
-		// discarded, it shrinks).
-		let acpReserve = 0;
-		const shrinkDigest = (prev: DigestResult, over: number): DigestResult | undefined => {
-			const wm = existing ? watermark : 0;
-			let next: DigestResult;
-			if (acpPrompt !== undefined) {
-				acpReserve += over;
-				const room = acpPromptBytes + acpReserve;
-				const chars = acpDigest.chars(room, acpCap);
-				if (chars === null) return undefined;
-				next = acpDigest.builder(room)(context.messages, wm, { ...digestOpts, maxChars: chars });
-				if (!acpDigest.fits(next.text, room)) return undefined;
-			} else {
-				const prevBytes = Buffer.byteLength(prev.text, "utf8");
-				const chars = Math.floor((prev.text.length * (prevBytes - over)) / prevBytes) - 64;
-				if (chars <= 0) return undefined;
-				next = buildContextDigestResult(context.messages, wm, { ...digestOpts, maxChars: chars });
-			}
-			return next.text ? next : undefined;
-		};
 		const failDispatch = (err: unknown): void => {
 			const msg = err instanceof Error ? err.message : String(err);
 			// Release stranded claims: the delivery never started, so the next
@@ -3145,110 +2934,60 @@ async function runTurnDriver(
 			);
 		};
 		let shipment: TurnShipment | undefined;
-		let finalDigest: DigestResult | undefined;
 		if (!syncTurn) {
 			try {
-				// ACP frames over the budget offload images instead of silently
-				// hitting the engine truncation band (issue #56), and the stream-json
-				// CLI silently drops a prompt past its cap (issue #2): both limits
-				// are checked on the turn as composed.
-				const fitted = fitDigestToFinalText({
-					limit: acpPrompt !== undefined ? ACP_MESSAGE_BUDGET_BYTES : STREAM_JSON_PROMPT_CAP,
-					first: digestRes?.text ? digestRes : undefined,
-					shrink: finalFit ? shrinkDigest : () => undefined,
-					compose: shipDigest,
-					bytes: (turn) => turn.bytes,
+				const prepared = shipDigestTurn({
+					engine,
+					ephemeral,
+					bound: Boolean(existing?.conversationId),
+					watermark: existing ? watermark : 0,
+					seenSummaryId: existing?.digestSummaryId,
+					messages: context.messages,
+					messageCount,
+					runStart: run.runStart,
+					compactionHandoff,
+					hasCompactionSummary,
+					compactionResume,
+					digestWanted,
+					resume,
+					lateCount: late.length,
+					deliveredPrompt,
+					runImages,
+					requestImageNote: stageImageNote(runImages),
+					canReadFiles,
+					summaryPagesReadable,
+					acpDigestMaxChars: config.acp.digestMaxChars,
+					handoffDigestCap: ompHandoffDigestCap(context, options),
+					syncFreshFallback,
+					streamJsonPromptCap: STREAM_JSON_PROMPT_CAP,
+					streamJsonPromptMargin: STREAM_JSON_PROMPT_MARGIN,
+					acpDigest,
+					digestMaxCharsForEngine,
+					buildContextDigestResult,
+					composePrompt,
+					stagePromptImages,
+					log: deps.log,
 				});
-				shipment = fitted.composed;
-				finalDigest = fitted.digest;
+				shipment = prepared.shipment;
+				if (prepared.digestDropped) {
+					nextCount = existing?.lastMessageCount ?? 0;
+					nextBoundary = existing?.digestBoundary;
+				}
+				compactionDelivery.recordShipped(prepared.digestFinal, prepared.summaryIncomplete);
 			} catch (err) {
 				failDispatch(err);
 				return;
 			}
 		}
-		const digestFinal = finalDigest?.text ?? "";
-		// Watermark delivery invariant (issue #25 follow-up): the record may
-		// only claim what reached agy. When a built digest failed the byte
-		// check, nothing shipped, so the settle write HOLDS the pre-turn
-		// watermark - the whole window re-offers next turn, duplicating
-		// nothing because nothing arrived. (maxChars null is defensive: a
-		// spent budget co-occurs with runTruncated or acpPromptFull, which skip
-		// the digest deliberately.) Partial renders (budget cut the oldest turns) still
-		// advance: the hole can never re-fit under the newest-first budget,
-		// and re-offering it every turn would re-embed cap-sized duplicate
-		// blocks into agy's DB; the hole is logged instead.
-		const digestDropped = wantDigest && (maxChars === null || (digest !== "" && !digestFinal));
-		if (digestDropped) {
-			nextCount = existing?.lastMessageCount ?? 0;
-			nextBoundary = existing?.digestBoundary;
-		}
-		if (!syncTurn)
-			deps.log?.(
-				"digest",
-				{
-					engine,
-					bound: Boolean(existing?.conversationId),
-					maxChars,
-					bytes: digestFinal ? Buffer.byteLength(digestFinal, "utf8") : 0,
-					windowStart: finalDigest?.windowStart ?? digestRes?.windowStart,
-					windowEnd: finalDigest?.windowEnd ?? digestRes?.windowEnd,
-					deliveredFrom: finalDigest?.deliveredFrom ?? digestRes?.deliveredFrom,
-					shipped: Boolean(digestFinal),
-				},
-				digestDropped ? "warn" : "info",
-			);
-		// The delivered summary id persists only when a digest actually shipped
-		// WHOLE: late/resume/budget-skipped turns carry the previous id forward
-		// so the summary is not lost to a turn that never delivered it, and so
-		// does one whose text or pages stayed behind (left out for room, pages
-		// the turn could not read, pages dropped or unstaged), so a later turn
-		// ships it again.
-		const summaryIncomplete =
-			finalDigest?.summaryDeferred === true || (shipment?.pagesLost ?? 0) > 0;
-		if (digestFinal && !summaryIncomplete) {
-			const deliveredIdx = findLastCompactionIdx(context.messages);
-			settleSummaryId = deliveredIdx >= 0 ? compactionFingerprint(context.messages[deliveredIdx]) : undefined;
-		}
-		// G1 delivery per engine. stream-json: digest rides inline in the prompt
-		// (the CLI has no context channel). ACP: the server advertises
-		// `embeddedContext`, so the digest ships as a native resource block
-		// instead of prompt text (plan phase 3). The preamble framing goes INTO
-		// the block: an unlabeled blob of other-agent turns is a mild injection
-		// surface, and the model needs the use-for-continuity-only instruction.
-		// The uri is suffixed per turn so a deduping server cannot serve stale
-		// content on turn 2+.
-		// Issue #25: an ACP session/load failure silently creates a fresh agy
-		// conversation mid-turn, and the bound-mode prompt (G10 gate closed by
-		// the binding, bound:true digest skipping own turns) would ship blind.
-		// This variant is built as-if-fresh; the driver swaps it in only when
-		// the load actually fails. stream-json cannot detect that drop, so it
-		// is ACP-only.
 		const requestConversation = redeliveryConversation ?? existing?.conversationId ?? null;
+		// A fresh conversation behind a compaction knows only the digest, so the
+		// fallback for a failed session load gets the same room as one opened
+		// directly.
+		const freshCap =
+			ompFreshCompactionDigestCap({ ephemeral, bound: false, compactionHandoff, hasCompactionSummary }) ?? config.acp.digestMaxChars;
 		const acpFallback =
 			!syncTurn && engine === "acp" && requestConversation && !resume && late.length === 0
-				? (() => {
-						const fresh = freshPromptFor(runImages);
-						const first = buildFreshDigest(fresh.prompt, freshCap, 0);
-						// Both features off: the variant would equal the plain prompt.
-						if (fresh.sys === undefined && !first) return undefined;
-						// Packing hashes every page and may stage them, for a variant most
-						// turns never use: it runs when the driver swaps the variant in.
-						let packed: ReturnType<typeof packFresh> | undefined;
-						const pack = () => (packed ??= packFresh(fresh.prompt, runImages, freshCap, first));
-						return {
-							get prompt() {
-								return pack().prompt;
-							},
-							get contextBlock() {
-								return pack().contextBlock;
-							},
-							// The variant owns its complete image set: an empty array keeps
-							// the main request's summary pages off the recreated conversation.
-							get images() {
-								return pack().images;
-							},
-						};
-					})()
+				? createAcpFallbackVariant(freshDigestCtx, freshPromptFor(runImages), runImages, freshCap)
 				: undefined;
 		if (!syncTurn) {
 			try {
@@ -3358,25 +3097,20 @@ async function runTurnDriver(
 						lastStepIdx: -1,
 						lastMessageCount: nextCount,
 						digestBoundary: nextBoundary,
-						digestSummaryId: settleSummaryId,
+						digestSummaryId: compactionDelivery.settleSummaryId,
 						...sysRecordFields(true),
 						// A first fallback turn that parks has no record to carry
 						// the message-budget latch yet.
 						...(latchedSync ? { sync: latchedSync } : {}),
 					});
-					settleCompactionHandoff();
+					compactionDelivery.settleHandoff();
 					if (stagedAgentName) stagedAgentByConversation.set(parkedConv, stagedAgentName);
 				} else if (sysPlan?.ship === "update" && parkedConv === existing.conversationId) {
 					// A park proves the prompt reached the conversation: claim the
 					// update so the continuation settle never re-ships it.
 					store.set(key, { ...existing, conversationId: parkedConv, ...sysRecordFields(true, parkedConv), ...(latchedSync ? { sync: latchedSync } : {}) });
 				}
-				// A park proves the digest reached the bound conversation: an owed
-				// summary it carried is delivered now, not when the turn settles.
-				if (summaryOwed && existing && parkedConv === existing.conversationId) {
-					store.set(key, { ...(store.get(key) ?? existing), digestSummaryId: settleSummaryId });
-					settleCompactionHandoff();
-				}
+				compactionDelivery.settleOnPark(store, existing, parkedConv);
 			}
 		}
 		return;
@@ -3728,14 +3462,14 @@ async function runTurnDriver(
 					lastStepIdx: -1,
 					lastMessageCount: nextCount,
 					digestBoundary: nextBoundary,
-					digestSummaryId: settleSummaryId,
+					digestSummaryId: compactionDelivery.settleSummaryId,
 					...sysRecordFields(true),
 					// The churn and message-budget latches must survive digest
 					// turns (store.set replaces the record), or the gate re-opens
 					// next turn and the session alternates rebuild/digest forever.
 					...(existing?.sync?.digestFallback ? { sync: existing.sync } : latchedSync ? { sync: latchedSync } : {}),
 				});
-				settleCompactionHandoff();
+				compactionDelivery.settleHandoff();
 				if (stagedAgentName) stagedAgentByConversation.set(outcome.conversationId, stagedAgentName);
 			}
 		}
