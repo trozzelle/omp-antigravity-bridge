@@ -5,7 +5,6 @@
 // files (provider.ts).
 // Run: npm test
 
-import { createHash } from "node:crypto";
 import type { StagedImageRef } from "../history-projection.js";
 import {
 	type PackedPromptFrame,
@@ -88,12 +87,12 @@ function withMovedSummaryImages(block: PromptContextBlock, total: number, lines:
 }
 
 /** Note for the stream-json prompt: the CLI takes no image blocks, so the
- *  summary images are staged to files the model reads with the bridged read
- *  tool. `paths` null means staging failed. */
+ *  summary images are staged to files agy opens with its own file viewer.
+ *  `paths` null means staging failed. */
 export function summaryImageNote(count: number, paths: readonly string[] | null): string {
 	if (count === 0) return "";
 	if (!paths) return `\n\n[The compaction summary's ${count} image(s) could not be delivered to this turn.]`;
-	return `\n\n[The compaction summary above continues in ${count} image(s), staged in order at:\n${paths.map((p) => `- ${p}`).join("\n")}\nView them in that order by calling the pi read tool on these exact paths.]`;
+	return `\n\n[The compaction summary above continues in ${count} image(s), staged in order at:\n${paths.map((p) => `- ${p}`).join("\n")}\nView them in that order with your own file-viewing tool on these exact paths; it shows you the image content.]`;
 }
 
 /** The image blocks of a message's content, in order. */
@@ -106,24 +105,4 @@ export function imageBlocks(content: unknown): PromptImage[] {
 		images.push({ data: b.data, mimeType: b.mimeType });
 	}
 	return images;
-}
-
-const imagesIdentityCache = new WeakMap<object, string>();
-
-/** Count and content hash of a message's images in order ("" for none). Cached
- *  per content array: the pages run to megabytes and the fingerprint is
- *  computed on every turn. */
-export function imagesIdentity(content: unknown): string {
-	if (!Array.isArray(content)) return "";
-	const cached = imagesIdentityCache.get(content);
-	if (cached !== undefined) return cached;
-	const images = imageBlocks(content);
-	let identity = "";
-	if (images.length > 0) {
-		const h = createHash("sha256");
-		for (const img of images) h.update(img.mimeType).update("\0").update(img.data).update("\0");
-		identity = `p${images.length}.${h.digest("hex").slice(0, 16)}`;
-	}
-	imagesIdentityCache.set(content, identity);
-	return identity;
 }

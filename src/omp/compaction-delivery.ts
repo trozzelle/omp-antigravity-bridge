@@ -11,7 +11,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { PromptImage } from "../acp/frame-pack.js";
 import { ACP_DIGEST_UNCAPPED } from "../acp/message-budget.js";
 import { isOmpHost } from "./host.js";
-import { imageBlocks, imagesIdentity, summaryPagesNote, summaryPagesWithheldNote } from "../acp/summary-images.js";
+import { imageBlocks, summaryPagesNote, summaryPagesWithheldNote } from "../acp/summary-images.js";
 import type { AgySession, SessionStore } from "../sessions.js";
 import { isOmpSnapcompactSummary } from "./context.js";
 
@@ -31,18 +31,23 @@ export function ompFreshCompactionDigestCap(state: {
 
 /** Whether a staged file can be read back this turn. OMP's `toolChoice: "none"`
  *  turns (`/handoff`, no-tool one-shots) refuse every tool call, so a path the
- *  model is told to read could never be opened; and the staged-file notes name
- *  the bridged `read` tool, which only a catalog that lists it can call
- *  (`readBridged`: the live bridge catalog; stream-json's default catalog and
- *  ACP's `mcp` and `codemode` modes leave it out). Unchanged under pi. */
+ *  model is told to read could never be opened. On stream-json agy opens a
+ *  staged image with its own file viewer, which hands it the pixels (probed on
+ *  agy 1.5.30, also outside the workspace and with no bridged tools), so no
+ *  bridged tool is needed. On ACP the staged-file notes name the bridged
+ *  `read` tool, which only a catalog that lists it can call (`readBridged`:
+ *  the live bridge catalog; the `mcp` and `codemode` modes leave it out).
+ *  Unchanged under pi. */
 export function ompCanReadStagedFiles(
+	engine: "acp" | "stream-json",
 	bridgeToolsOn: boolean,
 	toolChoice: unknown,
 	readBridged: boolean | ((name: string) => boolean) = true,
 ): boolean {
-	if (!bridgeToolsOn) return false;
-	if (!isOmpHost()) return true;
+	if (!isOmpHost()) return bridgeToolsOn;
 	if (toolChoice === "none") return false;
+	if (engine === "stream-json") return true;
+	if (!bridgeToolsOn) return false;
 	if (typeof readBridged === "function") {
 		try {
 			return readBridged("read");
@@ -51,6 +56,14 @@ export function ompCanReadStagedFiles(
 		}
 	}
 	return readBridged;
+}
+
+/** (OMP, stream-json) Note for user-attached images staged to files: agy
+ *  opens them with its own file viewer, since stream-json does not bridge
+ *  OMP's `read`. Undefined under pi, which keeps upstream's note. */
+export function ompStagedImageNote(paths: readonly string[]): string | undefined {
+	if (!isOmpHost()) return undefined;
+	return `[The user attached ${paths.length} image(s) to this message. They are staged at:\n${paths.map((p) => `- ${p}`).join("\n")}\nView them with your own file-viewing tool on these exact paths; it shows you the image content.]`;
 }
 
 // A compaction summary that has not reached its conversation yet. The one-shot
@@ -87,13 +100,29 @@ export function ompSummaryPages(content: unknown, rawText: string): PromptImage[
 	return isOmpSnapcompactSummary(rawText) ? imageBlocks(content) : [];
 }
 
-/** Fingerprint suffix for a snapcompact summary's image pages ("" for none
- *  or under pi): two archives with identical text and different pages keep
- *  distinct identities. */
-export function ompSummaryImagesSuffix(content: unknown, rawText: string): string {
-	const pages = ompSummaryPages(content, rawText);
-	const id = pages.length > 0 ? imagesIdentity(content) : "";
-	return id ? `:${id}` : "";
+// OMP's provider image budget drops the oldest images of a request once a
+// model's limit is reached, summary pages first, and appends this note in
+// their place (or leaves it alone when nothing else remains).
+const IMAGE_LIMIT_NOTE = /^\[(?:image|\d+ images?) omitted: provider image limit\]$/;
+
+/** The content a summary's identity is computed over: under OMP, without the
+ *  image-limit note. The summary stays the one agy already received when
+ *  later images in the session push its pages out of OMP's request, so it is
+ *  not sent again. Unchanged under pi. */
+export function ompSummaryIdentityContent(content: unknown): unknown {
+	if (!isOmpHost() || !Array.isArray(content)) return content;
+	return content.filter((b) => !(typeof b === "object" && b !== null && b.type === "text" && typeof b.text === "string" && IMAGE_LIMIT_NOTE.test(b.text)));
+}
+
+// v1.23.2-omp.2 to .6 appended the page count and hash (`:p3.<16 hex>`) to a
+// snapcompact summary's id. Identity is text-only now (pruning changes the
+// pages); a stored id with that suffix still names the same summary.
+const LEGACY_PAGES_SUFFIX = /:p\d+\.[0-9a-f]{16}$/;
+
+/** Whether a stored summary id names the summary with this fingerprint. */
+export function ompSameSummary(stored: string | undefined, fingerprint: string): boolean {
+	if (stored === fingerprint) return true;
+	return isOmpHost() && stored !== undefined && stored.replace(LEGACY_PAGES_SUFFIX, "") === fingerprint;
 }
 
 /** Summary image payload and digest note for a compaction summary message.
@@ -142,7 +171,7 @@ export function createCompactionDeliveryTracker(opts: {
 		// handoff. Under OMP a summary this turn did not deliver (settleSummaryId
 		// still names an older one) stays owed to the binding for a later turn.
 		const idx = isOmpHost() ? opts.findLastCompactionIdx(opts.messages) : -1;
-		const undelivered = idx >= 0 && settleSummaryId !== opts.compactionFingerprint(opts.messages[idx]);
+		const undelivered = idx >= 0 && !ompSameSummary(settleSummaryId, opts.compactionFingerprint(opts.messages[idx]));
 		ompSettleCompactionHandoff(opts.latch, opts.key, undelivered);
 	};
 	return {
