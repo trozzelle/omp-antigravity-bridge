@@ -31,18 +31,23 @@ export function ompFreshCompactionDigestCap(state: {
 
 /** Whether a staged file can be read back this turn. OMP's `toolChoice: "none"`
  *  turns (`/handoff`, no-tool one-shots) refuse every tool call, so a path the
- *  model is told to read could never be opened; and the staged-file notes name
- *  the bridged `read` tool, which only a catalog that lists it can call
- *  (`readBridged`: the live bridge catalog; stream-json's default catalog and
- *  ACP's `mcp` and `codemode` modes leave it out). Unchanged under pi. */
+ *  model is told to read could never be opened. On stream-json agy opens a
+ *  staged image with its own file viewer, which hands it the pixels (probed on
+ *  agy 1.5.30, also outside the workspace and with no bridged tools), so no
+ *  bridged tool is needed. On ACP the staged-file notes name the bridged
+ *  `read` tool, which only a catalog that lists it can call (`readBridged`:
+ *  the live bridge catalog; the `mcp` and `codemode` modes leave it out).
+ *  Unchanged under pi. */
 export function ompCanReadStagedFiles(
+	engine: "acp" | "stream-json",
 	bridgeToolsOn: boolean,
 	toolChoice: unknown,
 	readBridged: boolean | ((name: string) => boolean) = true,
 ): boolean {
-	if (!bridgeToolsOn) return false;
-	if (!isOmpHost()) return true;
+	if (!isOmpHost()) return bridgeToolsOn;
 	if (toolChoice === "none") return false;
+	if (engine === "stream-json") return true;
+	if (!bridgeToolsOn) return false;
 	if (typeof readBridged === "function") {
 		try {
 			return readBridged("read");
@@ -51,6 +56,14 @@ export function ompCanReadStagedFiles(
 		}
 	}
 	return readBridged;
+}
+
+/** (OMP, stream-json) Note for user-attached images staged to files: agy
+ *  opens them with its own file viewer, since stream-json does not bridge
+ *  OMP's `read`. Undefined under pi, which keeps upstream's note. */
+export function ompStagedImageNote(paths: readonly string[]): string | undefined {
+	if (!isOmpHost()) return undefined;
+	return `[The user attached ${paths.length} image(s) to this message. They are staged at:\n${paths.map((p) => `- ${p}`).join("\n")}\nView them with your own file-viewing tool on these exact paths; it shows you the image content.]`;
 }
 
 // A compaction summary that has not reached its conversation yet. The one-shot

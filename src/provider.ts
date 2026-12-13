@@ -77,6 +77,7 @@ import {
 	ompFreshCompactionDigestCap,
 	ompPrepareSummaryImages,
 	ompSummaryImagesSuffix,
+	ompStagedImageNote,
 } from "./omp/compaction-delivery.js";
 import {
 	createAcpFallbackVariant,
@@ -2330,9 +2331,9 @@ async function runTurnDriver(
 			// existed and re-request it.
 			return `\n\n[${imgs.length} image(s) could not be delivered to this turn; ask the user to re-attach or re-read the original path.]`;
 		}
-		return `\n\n${buildImageNote(staged.paths)}`;
+		return `\n\n${ompStagedImageNote(staged.paths) ?? buildImageNote(staged.paths)}`;
 	};
-	const canReadFiles = ompCanReadStagedFiles(config.bridgeTools !== "none", options?.toolChoice, deps.catalogHasTool);
+	const canReadFiles = ompCanReadStagedFiles(deps.engine, config.bridgeTools !== "none", options?.toolChoice, deps.catalogHasTool);
 	// ACP carries summary pages as inline images; stream-json only as staged files.
 	const summaryPagesReadable = deps.engine === "acp" || canReadFiles;
 

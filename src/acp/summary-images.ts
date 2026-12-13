@@ -88,12 +88,12 @@ function withMovedSummaryImages(block: PromptContextBlock, total: number, lines:
 }
 
 /** Note for the stream-json prompt: the CLI takes no image blocks, so the
- *  summary images are staged to files the model reads with the bridged read
- *  tool. `paths` null means staging failed. */
+ *  summary images are staged to files agy opens with its own file viewer.
+ *  `paths` null means staging failed. */
 export function summaryImageNote(count: number, paths: readonly string[] | null): string {
 	if (count === 0) return "";
 	if (!paths) return `\n\n[The compaction summary's ${count} image(s) could not be delivered to this turn.]`;
-	return `\n\n[The compaction summary above continues in ${count} image(s), staged in order at:\n${paths.map((p) => `- ${p}`).join("\n")}\nView them in that order by calling the pi read tool on these exact paths.]`;
+	return `\n\n[The compaction summary above continues in ${count} image(s), staged in order at:\n${paths.map((p) => `- ${p}`).join("\n")}\nView them in that order with your own file-viewing tool on these exact paths; it shows you the image content.]`;
 }
 
 /** The image blocks of a message's content, in order. */

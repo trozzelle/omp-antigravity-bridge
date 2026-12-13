@@ -638,7 +638,7 @@ describe("a summary counts as delivered only when every page reached the model",
 	});
 });
 
-describe("staged pages need a reader the live catalog lists", () => {
+describe("staged pages need a reader", () => {
 	const big = () => [archiveOf(pagesOf([1_200_000, 1_200_000]), 2_000), ompAssistant("Resumed."), ompUser("What did we archive?")];
 
 	it("ACP without the bridged read tool omits the pages that must move to disk instead of staging them", async () => {
@@ -655,18 +655,27 @@ describe("staged pages need a reader the live catalog lists", () => {
 		expect(store.get(key)?.digestSummaryId).toBeDefined();
 	});
 
-	it("stream-json without the bridged read tool stages nothing, says so, and records the summary as delivered", async () => {
+	it("stream-json stages the pages for agy's own file viewer, without the bridged read tool", async () => {
 		const { request, store, key } = await runTurn({ engine: "stream-json", catalog: ["bash"] });
-		expect(request.prompt).toContain("HEAD-MARKER");
-		expect(request.prompt).toContain("could not be delivered to this turn");
-		expect(request.prompt).not.toContain("staged in order");
-		expect(stagedFiles()).toEqual([]);
+		expect(request.prompt).toContain("staged in order");
+		expect(request.prompt).toContain("your own file-viewing tool");
+		expect(request.prompt).not.toContain("pi read tool");
+		expect(stagedFiles()).toHaveLength(3);
 		expect(store.get(key)?.digestSummaryId).toBeDefined();
 	});
 
-	it("stream-json with the bridged read tool stages the pages", async () => {
-		const { request } = await runTurn({ engine: "stream-json", catalog: ["read"] });
+	it("stream-json stages them with bridged tools off too", async () => {
+		setEnv("AGY_BRIDGE_TOOLS", "none");
+		const { request } = await runTurn({ engine: "stream-json" });
 		expect(request.prompt).toContain("staged in order");
+	});
+
+	it("stream-json points user-attached images at agy's own file viewer", async () => {
+		const attach = { role: "user", content: [{ type: "text", text: "What is in this picture?" }, { type: "image", data: page(7), mimeType: "image/png" }], timestamp: 9 };
+		const { request } = await runTurn({ engine: "stream-json", catalog: ["bash"], messages: [snapSummary(), ompAssistant("Resumed."), attach] });
+		expect(request.prompt).toContain("The user attached 1 image(s)");
+		expect(request.prompt).toContain("your own file-viewing tool");
+		expect(request.prompt).not.toContain("pi read tool");
 	});
 });
 

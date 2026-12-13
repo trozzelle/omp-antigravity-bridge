@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: on stream-json, a snapcompact summary's pages and images you attach are staged for agy to open with its own file viewer, which shows it the pixels; before, the pages were withheld because stream-json does not bridge OMP's `read`, and attachment notes pointed agy at that unavailable tool (context)
 
 ## v1.23.2-omp.6 - 2026-12-13
 
