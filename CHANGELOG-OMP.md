@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.23.2-omp.2 - 2026-12-13
+
+Upstream base: 1.23.2.
+
 - omp: OMP compaction summaries reach agy again: the bridge finds a summary behind the `<system-reminder>` OMP now puts in front of it (and recognises `snapcompact` archives), sends a `snapcompact` summary's archive pages to agy with it, and lets a fresh conversation behind a compaction fill the whole message; before, agy's fresh conversation after a compaction got none of the summary and asked the user to restate the task (context)
 - omp: the compaction-summary tests retry removing their temp staging directory, so a transient cleanup error on a CI runner no longer fails a passing test (tests)
 
