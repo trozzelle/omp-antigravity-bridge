@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: tested with OMP 19.6.1 (CI installs it): normal turns, snapcompact summaries, `/handoff`, compaction and `/btw` side-turn requests reach the provider as on 19.6.0 (packaging, docs)
 
 ## v1.23.2-omp.8 - 2026-12-14
 
