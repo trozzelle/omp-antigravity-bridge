@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.23.2-omp.7 - 2026-12-14
+
+Upstream base: 1.23.2.
+
 - omp: on stream-json, a snapcompact summary's pages and images you attach are staged for agy to open with its own file viewer, which shows it the pixels; before, the pages were withheld because stream-json does not bridge OMP's `read`, and attachment notes pointed agy at that unavailable tool (context)
 - omp: a compaction summary agy already has is not sent again when OMP's provider image limit later drops some of its pages from the request; before, the changed message read as a new summary and was re-sent (context)
 
