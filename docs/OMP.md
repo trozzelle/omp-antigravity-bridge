@@ -82,6 +82,10 @@ Subagents can use Antigravity models and the bridged tools. All sessions in one 
 
 On the stream-json engine each session's agy reaches the bridge through its own isolated home. If agy refuses `--gemini_dir` or `AGY_AGENTS_ROOT` is set, every agy reads the one global `pi-bridge-<pid>` entry instead, and the bridge cannot tell which session a call comes from: while two sessions are mid-turn at once it refuses their bridged tool calls and lists no tools.
 
+### Messages from other agents
+
+OMP lets agents message each other (it labels this IRC): another omp instance on the machine (`task.crossInstance`, on by default) or a subagent's parent. OMP hands these to the model as user messages in its own template. The bridge labels each one for agy as coming from that agent, not from you; a note from another session also says it does not change your request. A peer message that lands while agy waits on a bridged tool still reaches it right away, but it no longer gets the "you sent this; it supersedes the current plan" framing that your own mid-turn messages get. To stop sessions messaging each other at all, set `task.crossInstance: false`.
+
 ### One-shot calls
 
 Compaction, title and branch-summary calls and `/btw` side turns run in a throwaway agy conversation. On the stream-json engine (with its isolated home) each also gets its own agy process, without the bridged tools, so it neither waits for the session's turn nor restarts the session's agy; with the approval gate on, an action that agy wants approved is put to the session that has a turn open, and denied when no session or several sessions do. On ACP they use the session's agy process and wait until its open turn ends, parked tool calls included.

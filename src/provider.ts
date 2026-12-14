@@ -88,6 +88,7 @@ import {
 	type TurnShipment,
 } from "./omp/digest-shipment.js";
 import { isEphemeralCall, ompHandoffBody, ompHandoffDigestCap, withOneshotSystemPrompt } from "./omp/oneshot.js";
+import { ompSteerCarryText } from "./omp/peer-messages.js";
 import { isOmpDelegationTool } from "./omp/tool-catalog.js";
 import { ompReexecArgs } from "./omp/native-reexec.js";
 import { stampContextTokens } from "./omp/usage.js";
@@ -1628,7 +1629,8 @@ export class ToolRoundTrips {
 	 *  the id matches nothing pending. Image blocks ride the result on both
 	 *  engines (probe-verified on each); the late-delivery prompt stays
 	 *  text-only and its images re-attach through driver.run (native blocks on
-	 *  ACP, staged files on stream-json). */
+	 *  ACP, staged files on stream-json). A `steer` rides after the result as
+	 *  given: its text already carries the framing (buildSteerCarryText). */
 	resolve(
 		toolCallId: string,
 		text: string,
@@ -1685,7 +1687,7 @@ export class ToolRoundTrips {
 					...images.map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType })),
 					{ type: "text", text },
 					...(steer ? steer.images.map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType })) : []),
-					...(steer ? [{ type: "text", text: buildSteerCarryText(steer.text) }] : []),
+					...(steer ? [{ type: "text", text: steer.text }] : []),
 				],
 				isError,
 			});
@@ -2217,7 +2219,6 @@ async function runTurnDriver(
 	// narrow tail. Accepted: verifying absorption would need a protocol
 	// round-trip the bridge does not have.
 	const engine = deps.engine ?? config.engine;
-	const steerText = steered.map((s) => s.text).filter(Boolean).join("\n\n");
 	const steerImages = steered.flatMap((s) => s.images);
 	const willCarrySteer =
 		!ephemeral &&
@@ -2240,7 +2241,7 @@ async function runTurnDriver(
 			r.text,
 			r.isError,
 			r.images,
-			r.toolCallId === carrierId ? { text: steerText, images: steerImages } : undefined,
+			r.toolCallId === carrierId ? { text: ompSteerCarryText(steered, buildSteerCarryText), images: steerImages } : undefined,
 		);
 		if (r.toolCallId === carrierId) steerCarried = settled;
 	}

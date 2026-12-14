@@ -6,6 +6,7 @@
 
 import { getCurrentSystemPrompt, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import { isOmpHost } from "./host.js";
+import { ompLabelPeerMessage } from "./peer-messages.js";
 
 /** Replaces OMP's "MUST read skill://<name>" line: agy loads skills through
  *  the bridge's activate_skill tool, not OMP's internal URLs. */
@@ -152,14 +153,18 @@ const MCP_MOUNT_NOTICE_BULLET = /^- `mcp__[^`]+`(?:[\s—–-]|$)/;
 const MCP_MOUNT_NOTICE_UNAVAILABLE = /^Unavailable\b/;
 const MCP_MOUNT_NOTICE_AVAILABLE = /^Available\b/;
 
-/** Compact OMP's `tool-command-mount-notice` `<system-notice>` (which lists
- *  every mounted `mcp__*` bash command, ~60+ KB with large MCP servers) into
- *  one summary bullet while keeping non-MCP commands and leaving pi untouched.
- *  Only added commands fold into the summary: the `Unavailable; invocations
- *  fail:` section names removed tools agy must stop calling, so its entries
- *  stay as written. */
+/** The text agy receives for one OMP user-message text: peer messages from
+ *  other agents get a label (see ompLabelPeerMessage), and OMP's
+ *  `tool-command-mount-notice` `<system-notice>` (which lists every mounted
+ *  `mcp__*` bash command, ~60+ KB with large MCP servers) folds into one
+ *  summary bullet while keeping non-MCP commands. Leaves pi untouched. Only
+ *  added commands fold into the summary: the `Unavailable; invocations fail:`
+ *  section names removed tools agy must stop calling, so its entries stay as
+ *  written. */
 export function compactOmpUserMessageText(text: string): string {
-	if (!isOmpHost() || !text.includes("Tool command inventory changed.")) return text;
+	if (!isOmpHost()) return text;
+	text = ompLabelPeerMessage(text, stripOmpSystemReminders(text));
+	if (!text.includes("Tool command inventory changed.")) return text;
 	return text.replace(/<system-notice>\r?\n[\s\S]*?\r?\n<\/system-notice>/g, (block) => {
 		const lines = block.split(/\r?\n/);
 		const firstBody = lines.slice(1, -1).find((line) => line.trim().length > 0);
