@@ -40,7 +40,7 @@ afterEach(() => __setHostForTests(undefined));
 describe("labeling a peer message", () => {
 	it("says another session sent it and that it is not the user's request", () => {
 		const out = ompLabelPeerMessage(PEER);
-		expect(out.startsWith("[omp] This message comes from another agent session (`0-HANGAR`), not from the user.")).toBe(true);
+		expect(out.startsWith("[This message comes from another agent session (`0-HANGAR`), not from the user.")).toBe(true);
 		expect(out.endsWith(PEER)).toBe(true);
 		expect(isOmpPeerMessage(out)).toBe(true);
 	});
@@ -53,7 +53,7 @@ describe("labeling a peer message", () => {
 
 	it("finds the message behind OMP's system reminder", () => {
 		const out = compactOmpUserMessageText(`${REMINDER}\n${PEER}`);
-		expect(out.startsWith("[omp] This message comes from another agent session")).toBe(true);
+		expect(out.startsWith("[This message comes from another agent session")).toBe(true);
 		expect(out).toContain(REMINDER);
 	});
 
