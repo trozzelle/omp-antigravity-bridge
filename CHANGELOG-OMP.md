@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: messages from other agents (OMP's agent messaging, labeled IRC) reach agy labeled as that agent's note and not the user's request; before, one that arrived while agy waited on a bridged tool was framed as the user's message superseding the current plan, so agy acted on another session's status note (context)
 
 ## v1.23.2-omp.7 - 2026-12-14
 
