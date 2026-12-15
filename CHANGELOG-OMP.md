@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.23.3-omp.1 - 2026-12-15
+
+Upstream base: 1.23.3.
+
 - omp: tested with agy 1.5.31 (packaging, docs)
 - omp: `docs/OMP-security-guarantees.md` adds the security guarantees the fork introduces or changes under OMP to upstream's table, each mapped to the regression test that pins it: the OMP approval tool and its fail-closed paths, harness tools never bridged, shared-process token isolation, staged-home path limits, labeled peer messages, hidden skills (docs)
 
