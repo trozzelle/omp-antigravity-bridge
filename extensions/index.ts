@@ -115,6 +115,7 @@ import { mapAgyToolToNative } from "../src/native-tools.js";
 import {
 	CALL_TOOL_NAME,
 	TOOL_INFO_TOOL_NAME,
+	type McpToolDef,
 	bridgeCallToolDef,
 	bridgeToolInfoDef,
 	bridgeCatalogSplit,
@@ -1194,7 +1195,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const authorized = getBridgeTools();
 			const extras = resolveDirectToolExtras(engine, leanAgent);
 			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(authorized, { mode, lean: leanAgent, extras });
-			const tools = [...directDefs];
+			const tools: McpToolDef[] = [...directDefs];
 			if (mode !== "none" && proxiedForInfo.length > 0) {
 				tools.push(bridgeToolInfoDef(proxiedForInfo), bridgeCallToolDef());
 			}
