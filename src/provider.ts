@@ -88,7 +88,7 @@ import {
 	type FreshDigestContext,
 	type TurnShipment,
 } from "./omp/digest-shipment.js";
-import { isEphemeralCall, ompHandoffBody, ompHandoffDigestCap, withOneshotSystemPrompt } from "./omp/oneshot.js";
+import { isEphemeralCall, isSideTurnSession, ompHandoffBody, ompHandoffDigestCap, withOneshotSystemPrompt } from "./omp/oneshot.js";
 import { ompSteerCarryText } from "./omp/peer-messages.js";
 import { isOmpDelegationTool } from "./omp/tool-catalog.js";
 import { ompReexecArgs } from "./omp/native-reexec.js";
@@ -893,6 +893,8 @@ export interface NativeDisplayEvent {
 export type NativeEventSink = (event: NativeDisplayEvent) => unknown;
 
 export interface StreamSimpleDeps {
+	/** Private OMP /btw driver and round-trip store, never shared with main. */
+	sideReads?: boolean;
 	entries: AgyModelEntry[];
 	store: SessionStore;
 	/** Stream-json driver (the tested default engine). Turns run on the
@@ -1888,6 +1890,7 @@ export function buildLateResultPrompt(late: LateToolResult[], userPrompt?: strin
 // --- stream-json engine -------------------------------------------------------
 
 export interface DriverDeps {
+	sideReads?: boolean;
 	driver: TurnDriver;
 	roundTrips: ToolRoundTrips;
 	replay?: WrapperReplay;
@@ -2209,7 +2212,7 @@ async function runTurnDriver(
 	// toolChoice "none"): a parked bridge call would end the reply with a
 	// toolUse nobody executes and no text, so bridge calls are refused in-turn
 	// and the model is told to answer in text.
-	const toolsDisabled = options?.toolChoice === "none";
+	const toolsDisabled = options?.toolChoice === "none" || (isSideTurnSession(options?.sessionId) && !deps.sideReads);
 	// Re-read for the LATE-delivery path below: the fresh-pass `config` above
 	// may predate a steer that landed mid-turn, and the late run wants the
 	// then-current mode/timeout values.
@@ -2232,10 +2235,12 @@ async function runTurnDriver(
 	// toolResult would let a throwaway caller consume the live turn, or let
 	// the digest dispatch settle quietly over a stale escalated ack instead
 	// of shipping the handoff.
-	const collectibleIds = ephemeral || (compactionHandoff && !deps.driver.activeHandle)
+	// Only a dedicated /btw driver may accept a side result. The side
+	// transcript also includes main's history and previously replayed calls.
+	const collectibleIds = (ephemeral && !deps.sideReads) || (compactionHandoff && !deps.driver.activeHandle)
 		? []
 		: deps.roundTrips.pendingIds;
-	const results = collectToolResults(context.messages, collectibleIds);
+	const results = collectToolResults(deps.sideReads ? context.messages.slice(-1) : context.messages, collectibleIds);
 	const isContinuation = results.length > 0;
 	// Scanned before the resolve loop: the pending set must still contain the
 	// parks being resolved. The steering floor is the session's dispatch
@@ -2393,7 +2398,7 @@ async function runTurnDriver(
 		}
 		return `\n\n${ompStagedImageNote(staged.paths) ?? buildImageNote(staged.paths)}`;
 	};
-	const canReadFiles = ompCanReadStagedFiles(deps.engine, config.bridgeTools !== "none", options?.toolChoice, deps.catalogHasTool);
+	const canReadFiles = ompCanReadStagedFiles(deps.engine, config.bridgeTools !== "none", toolsDisabled ? "none" : options?.toolChoice, deps.catalogHasTool);
 	// ACP carries summary pages as inline images; stream-json only as staged files.
 	const summaryPagesReadable = deps.engine === "acp" || canReadFiles;
 
@@ -2446,6 +2451,7 @@ async function runTurnDriver(
 	// Lean agent mode: notes suppressed (see toolNotes); latched at factory
 	// time because the spawned process only saw the flag at spawn.
 	const lean = deps.leanAgent === true;
+	const suppressToolNotes = lean || deps.sideReads === true;
 	// User prompt appendix (issue #59): rides the system prompt block after
 	// the bridge notes; lean skips it (the lean body is the protocol). Read
 	// per dispatch: an edit applies on the next shipped block, gated by the
@@ -2647,6 +2653,9 @@ async function runTurnDriver(
 			}
 		}
 		if (toolsDisabled && deliveredPrompt) deliveredPrompt += `\n\n${TOOLS_DISABLED_NOTE}`;
+		if (deps.sideReads && deliveredPrompt) {
+			deliveredPrompt += "\n\n[Read-only side question. Use only the offered Pi Bridge read, grep or glob tools if needed. Do not run native commands, write files or delegate. If no lookup is available, answer from context.]";
+		}
 		// A truncated run ships alone; resolve this here
 		// because the sync session-load hook runs before the digest flow.
 		const digestWanted = (config.digest || compactionHandoff || compactionResume || compactionDelivery.summaryOwed) && !runTruncated;
@@ -2664,7 +2673,7 @@ async function runTurnDriver(
 					codemodeOnly: codemodeNote,
 					codemodeMixed: codemodeMixedNote,
 					acpToolsDirect,
-					lean,
+					lean: suppressToolNotes,
 					sendEmptySystemPrompt: sys === "",
 					sysPromptUpdate,
 					userAppend: userAppend.text,
@@ -2928,7 +2937,7 @@ async function runTurnDriver(
 								codemodeOnly: codemodeNote,
 								codemodeMixed: codemodeMixedNote,
 								acpToolsDirect,
-								lean,
+								lean: suppressToolNotes,
 								sendEmptySystemPrompt: sysPrompt === "",
 								sysPromptUpdate: sysPlan?.ship === "update",
 								userAppend: userAppend.text,
@@ -2947,7 +2956,7 @@ async function runTurnDriver(
 				const stagedBody = [
 					SYSTEM_PROMPT_PREAMBLE,
 					sysPrompt,
-					toolNotes({ codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean }),
+					toolNotes({ codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean: suppressToolNotes }),
 					...(userAppend.text ? [userAppend.text] : []),
 				]
 					.filter((part) => part.length > 0)
@@ -3066,6 +3075,7 @@ async function runTurnDriver(
 					skipPermissions: config.skipPermissions,
 					timeoutMin: config.turnTimeoutMin,
 					inactivityMin: config.inactivityTimeoutMin,
+					...(deps.sideReads ? { readOnlySide: true } : {}),
 					conversationId: redeliveryConversation ?? existing?.conversationId ?? null,
 					prompt: shipment!.prompt,
 					images: shipment!.images,
@@ -3690,6 +3700,7 @@ export function createStreamSimple(
 			void runTurnDriver(stream, model, context, options, entries, store, {
 				driver: selected,
 				roundTrips,
+				sideReads: deps.sideReads,
 				replay: deps.replay,
 				nativeActive: deps.nativeActive,
 				onNativeEvent: deps.onNativeEvent,

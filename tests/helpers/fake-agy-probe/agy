@@ -5,6 +5,11 @@
 # NOISY_STDERR=1 prints the refusal text on stderr but exits 0 with a
 # version: a noisy success must stay supported (deprecation warnings).
 # FAKE_AGY_VERSION overrides the printed version triple (default 1.5.8).
+# Like agy 1.6, --version succeeds before flags are parsed.
+if [[ "$*" == *--version* ]]; then
+	echo "${FAKE_AGY_VERSION:-1.5.8}"
+	exit 0
+fi
 if [[ "${REFUSE_GEMINI_DIR:-0}" == "1" ]]; then
 	echo 'flag provided but not defined: -gemini_dir' >&2
 	exit 2
@@ -12,5 +17,11 @@ fi
 if [[ "${NOISY_STDERR:-0}" == "1" ]]; then
 	echo 'flag provided but not defined' >&2
 fi
-echo "${FAKE_AGY_VERSION:-1.5.8}"
-exit 0
+if [[ "${IGNORE_GEMINI_DIR:-0}" == "1" ]]; then
+	echo "No MCP servers configured."
+elif [[ "$1" == "--gemini_dir" && "$3 $4" == "mcp list" ]]; then
+	# bunx --bun can drop argv after node -e. Read the staged server name directly.
+	sed -n 's/.*"mcpServers":{"\([^"]*\)".*/\1/p' "$2/config/mcp_config.json"
+else
+	exit 1
+fi

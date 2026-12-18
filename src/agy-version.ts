@@ -3,14 +3,13 @@
 // An agy older than MIN_AGY_VERSION fails stream-json turns with raw stream
 // errors that look like bridge bugs, so we detect it once per process and
 // say so plainly (session-start warning + /agy doctor) instead of letting
-// users debug parse noise. Pure functions here; the only subprocess is
-// `agy --version`, memoized per binary because discovery already spawns agy
-// once per load and the version will not change mid-process.
+// users debug parse noise. Cache version and isolated-home checks per binary.
 //
 // The ACP server reports the CLI version at initialize. agy acp has its own
 // floor because older CLI releases do not ship the subcommand.
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,12 +26,8 @@ export const MIN_AGY_ACP_VERSION = "1.5.3";
 export function agyUpdateMessage(version: string, floor: string): string {
 	return `agy ${version} is too old for this engine; run \`agy update\` in a terminal to upgrade to ${floor} or newer (the official installer cannot upgrade an existing install).`;
 }
-/** Highest agy release where the top-level --gemini_dir flag was
- *  live-verified to isolate MCP discovery (issue #14 work, 2026-11-13).
- *  The flag is undocumented upstream and may change shape in future
- *  releases; the parse probe catches removal, but a flag that parses yet is
- *  IGNORED cannot be probed without quota - versions above this floor warn
- *  so a silent G9 tool drop gets noticed. */
+/** Original stream-json verification baseline. The discovery probe checks
+ *  MCP listing, not a full inference on each newer CLI. */
 export const MIN_GEMINI_DIR_VERSION = "1.5.8";
 
 const VERSION_TIMEOUT_MS = 5_000;
@@ -137,18 +132,14 @@ export function resetAgyVersionCache(): void {
 // --- --gemini_dir capability probe (issue #14) -------------------------------
 
 export interface GeminiDirProbe {
-	/** True when the running agy parses --gemini_dir on the default run path
-	 *  (the stream-json spawn shape). Refusal means fall back to global MCP
-	 *  registration plus the suppression machinery. */
+	/** True only when agy lists the marker from the requested private home. */
 	supported: boolean;
 	version?: string;
-	/** Supported but the version is above MIN_GEMINI_DIR_VERSION (or
-	 *  unreadable): the parse probe cannot detect a flag that is accepted but
-	 *  ignored, so the caller should warn once. */
+	/** Newer than the original stream-json baseline, or unreadable. */
 	unverifiedVersion: boolean;
 	/** Why the probe said no (absent when supported). Distinguishes an agy
 	 *  that refuses the flag from one the probe could not run at all. */
-	detail?: "refused" | "timeout" | "spawn-failure";
+	detail?: "refused" | "ignored" | "timeout" | "spawn-failure";
 }
 
 /** How the stream-json engine should deliver MCP (issue #14). */
@@ -179,20 +170,23 @@ export interface ProbeGeminiDirOptions {
 
 const probeCache = new Map<string, Promise<GeminiDirProbe>>();
 
-/** One spawn answers BOTH questions: `agy --gemini_dir <tmp> --version`
- *  prints the version when the flag parses, and a Go flag-package refusal
- *  ("flag provided but not defined", nonzero exit, empty stdout) when it
- *  does not. The default run path parses the underscore form; the acp
- *  subcommand takes the hyphen form (both live-verified 2026-11-13 on agy
- *  1.5.8). Memoized per binary until resetGeminiDirProbeCache. */
+/** agy 1.6.0 short-circuits --version even with an unknown flag. Check
+ *  actual config discovery with a disabled marker, without starting a
+ *  server or spending inference quota. Never log the listing. */
 export function probeGeminiDirFlag(binary: string = "agy", opts: ProbeGeminiDirOptions = {}): Promise<GeminiDirProbe> {
 	const cached = probeCache.get(binary);
 	if (cached) return cached;
 	const run = new Promise<GeminiDirProbe>((resolve) => {
-		let tmp: string;
+		let tmp: string | undefined;
+		const marker = `probe-${randomUUID().slice(0, 8)}`;
 		try {
 			tmp = fs.mkdtempSync(path.join(opts.tmpRoot ?? os.tmpdir(), "agy-geminidir-probe-"));
+			fs.mkdirSync(path.join(tmp, "config"), { mode: 0o700 });
+			fs.writeFileSync(path.join(tmp, "config", "mcp_config.json"), JSON.stringify({
+				mcpServers: { [marker]: { command: "echo", disabled: true } },
+			}), { mode: 0o600 });
 		} catch {
+			if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 			// Cannot even stage the probe home: the flag is unproven, fall back.
 			resolve({ supported: false, unverifiedVersion: false, detail: "spawn-failure" });
 			return;
@@ -201,26 +195,25 @@ export function probeGeminiDirFlag(binary: string = "agy", opts: ProbeGeminiDirO
 		let err = "";
 		let code: number | null = null;
 		let done = false;
+		const home = tmp;
 		const finish = () => {
 			if (done) return;
 			done = true;
 			clearTimeout(watchdog);
-			fs.rmSync(tmp, { recursive: true, force: true });
-			// Exit 0 wins: a CLI can print arbitrary warnings (including text
-			// that happens to contain "not defined") on a successful probe.
+			fs.rmSync(home, { recursive: true, force: true });
 			if (code === 0) {
-				const verdict = agyVersionVerdict(out);
-				if (verdict.status === "development") {
-					resolve({ supported: true, version: "dev", unverifiedVersion: true });
+				if (!out.split(/\s+/).includes(marker)) {
+					resolve({ supported: false, unverifiedVersion: false, detail: "ignored" });
 					return;
 				}
-				const version = verdict.version;
-				resolve({
-					supported: true,
-					version,
-					unverifiedVersion:
-						!version || compareVersionTuples(version, MIN_GEMINI_DIR_VERSION) > 0,
-				});
+				resolve(checkAgyCliVersion(binary).then((verdict) => {
+					const version = verdict.status === "development" ? "dev" : verdict.version;
+					return {
+						supported: true,
+						version,
+						unverifiedVersion: !version || version === "dev" || compareVersionTuples(version, MIN_GEMINI_DIR_VERSION) > 0,
+					};
+				}));
 				return;
 			}
 			const detail: NonNullable<GeminiDirProbe["detail"]> = /not defined/.test(err)
@@ -232,7 +225,7 @@ export function probeGeminiDirFlag(binary: string = "agy", opts: ProbeGeminiDirO
 		};
 		let proc: ReturnType<typeof spawn>;
 		try {
-			proc = spawn(binary, ["--gemini_dir", tmp, "--version"], {
+			proc = spawn(binary, ["--gemini_dir", home, "mcp", "list"], {
 				stdio: ["ignore", "pipe", "pipe"],
 				shell: false,
 				detached: agySpawnDetached,

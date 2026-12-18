@@ -13,7 +13,7 @@ import bridgeExtension from "../../extensions/index.js";
 import { TOKEN_HEADER } from "../../src/mcp-server.js";
 import { __setHostForTests } from "../../src/omp/host.js";
 import { __resetRealmForTests, type BridgeStreamSimple } from "../../src/runtime.js";
-import { model, OMP_TOOLS, ompContext, ompUser } from "./fixtures/omp-context.js";
+import { model, OMP_TOOLS, ompContext, ompDeveloper, ompToolResult, ompUser } from "./fixtures/omp-context.js";
 
 const FAKE_AGY = fileURLToPath(new URL("../helpers/fake-agy-stream.mjs", import.meta.url));
 
@@ -37,7 +37,7 @@ function ompSession(kind: "main" | "sub", sessionId: string, tools: string[]) {
 		sendMessage: () => {},
 		getCommands: () => [],
 		getAllTools: () =>
-			tools.map((name) => ({ name, description: `${name} tool`, parameters: { type: "object", properties: {} }, sourceInfo: { source: "extension" } })),
+			tools.map((name) => ({ name, description: `${name} tool`, parameters: { type: "object", properties: {} }, sourceInfo: { source: ["read", "write", "grep", "glob"].includes(name) ? "builtin" : "extension" } })),
 		getActiveTools: () => tools,
 	};
 	const ctx = {
@@ -226,6 +226,39 @@ describe("OMP sessions on stream-json", () => {
 		abort.abort();
 		await held.result();
 		await main.emit("session_shutdown");
+	}, 15_000);
+
+	it("routes a /btw lookup through a private bridge while main is busy and returns the real side result", async () => {
+		const main = ompSession("main", "sid-main", ["read", "write", "parent_probe"]);
+		await bridgeExtension(main.api);
+		await main.emit("session_start");
+		const abort = new AbortController();
+		const held = agentTurn("sid-main", "HOLD", abort.signal);
+		try {
+			await vi.waitFor(() => expect(spawns()).toHaveLength(1));
+			const sessionId = "sid-main:side:conversation:btw:abc:0";
+			const messages = [
+				ompDeveloper("<system-reminder>\nEphemeral side-channel turn; reuses current conversation context.\nOnly these tools run this turn, read-only: read, grep, glob. Every other tool call is refused.\n</system-reminder>"),
+				ompUser("<btw>\nCheck SIDE-LOOKUP.\n</btw>"),
+			];
+			const first = await provider()(model, ompContext({ messages, tools: OMP_TOOLS }), { sessionId }).result();
+			const call = first.content.find(b => b.type === "toolCall");
+			if (!call || call.type !== "toolCall") throw new Error(`Expected a side read, got ${JSON.stringify(first.content)}`);
+			expect(call.name).toBe("read");
+			const second = await replyText(provider()(model, ompContext({
+				messages: [...messages, first, ompToolResult(call.id, "read", "ONLY-SIDE-KNOWS")], tools: OMP_TOOLS,
+			}), { sessionId, signal: new AbortController().signal }));
+			expect(second).toBe("ONLY-SIDE-KNOWS");
+			const [parent, side] = spawns();
+			expect(flagValues(side.argv, "--add-dir")).toEqual([process.cwd()]);
+			expect(await catalogOfStagedEntry(parent.argv)).toContain("parent_probe");
+			const [sideHome] = flagValues(side.argv, "--gemini_dir");
+			await vi.waitFor(() => expect(fs.existsSync(sideHome)).toBe(false));
+		} finally {
+			abort.abort();
+			await held.result();
+			await main.emit("session_shutdown");
+		}
 	}, 15_000);
 
 	it("closes an in-flight one-shot agy when the session shuts down", async () => {

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { GATED_AGY_TOOLS } from "../approval-hook.js";
 import { bridgeDir } from "../config.js";
 import { isPidAlive } from "../mcp-server.js";
 import { bridgeServerEntry, bridgeServerName, readGlobalMcpConfig } from "../mcp-registration.js";
@@ -22,6 +23,8 @@ export function agyHomeStagingDir(): string {
 }
 
 export interface StageAgyHomeOptions {
+	/** OMP /btw: no inherited servers or approval routing into the main turn. */
+	readOnlySide?: boolean;
 	geminiHome?: string;
 	parentDir?: string;
 	/** Dir-name prefix: "acp-home" (ACP engine, default) or "agy-home"
@@ -57,7 +60,7 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 		}
 	}
 	const servers = record(config.mcpServers ?? {}, `${globalMcpPath} mcpServers`);
-	const filtered: Record<string, unknown> = Object.fromEntries(
+	const filtered: Record<string, unknown> = opts.readOnlySide ? {} : Object.fromEntries(
 		Object.entries(servers).filter(([name, entry]) => {
 			if (/^pi-bridge(?:-\d+)?$/.test(name)) return false;
 			// Strict: a non-true spelling may still read as enabled to agy, and a
@@ -83,7 +86,8 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 		if (fs.existsSync(instructions)) fs.copyFileSync(instructions, path.join(staged, "GEMINI.md"));
 		if (fs.existsSync(globalConfigDir)) {
 			for (const entry of fs.readdirSync(globalConfigDir, { withFileTypes: true })) {
-				if (entry.name === "mcp_config.json") continue;
+				// Build side hooks as a new private file; a managed source may be read-only.
+				if (entry.name === "mcp_config.json" || (opts.readOnlySide && entry.name === "hooks.json")) continue;
 				const source = path.join(globalConfigDir, entry.name);
 				const target = path.join(staged, "config", entry.name);
 				let stat: fs.Stats | fs.Dirent = entry;
@@ -98,6 +102,29 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 				if (stat.isDirectory()) linkDirectory(source, target);
 				else if (stat.isFile()) fs.copyFileSync(source, target);
 			}
+		}
+		if (opts.readOnlySide) {
+			// A side question has no human approval loop. Deny native edits and
+			// commands locally instead of parking them on a concurrent main turn.
+			const source = path.join(globalConfigDir, "hooks.json");
+			// As with the main approval gate, an unusable hooks file gets a
+			// gate-only private copy. Never overwrite groups on a read failure.
+			let hooks: Record<string, unknown> = {};
+			if (fs.existsSync(source)) {
+				const text = fs.readFileSync(source, "utf8").trim();
+				try {
+					const existing: unknown = JSON.parse(text);
+					if (existing && typeof existing === "object" && !Array.isArray(existing)) hooks = existing as Record<string, unknown>;
+				} catch (err) {
+					if (!(err instanceof SyntaxError)) throw err;
+				}
+			}
+			const command = `node -e "console.log(JSON.stringify({decision:'deny',reason:'This side question is read-only'}))"`;
+			hooks["pi-bridge-side"] = {
+				enabled: true,
+				PreToolUse: [{ matcher: `${GATED_AGY_TOOLS}|execute|run_workflow`, hooks: [{ type: "command", command }] }],
+			};
+			fs.writeFileSync(path.join(staged, "config", "hooks.json"), JSON.stringify(hooks), { mode: 0o600 });
 		}
 		return staged;
 	} catch (err) {

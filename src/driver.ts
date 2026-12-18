@@ -468,7 +468,7 @@ export class StreamDriver implements TurnDriver {
 		// the approval gate is on, .agents/hooks.json (gate staging). Only this
 		// session's agy ever gets it: standalone IDE/CLI sessions in the
 		// workspace must never load our gate (issue #5 isolation).
-		if (bridgeMcpConfigExists() || gateHooksStaged()) args.push("--add-dir", bridgeMcpConfigDir());
+		if (!request.readOnlySide && (bridgeMcpConfigExists() || gateHooksStaged())) args.push("--add-dir", bridgeMcpConfigDir());
 		args.push("--model", request.model);
 		if (request.effort) args.push("--effort", request.effort);
 		args.push("--mode", request.mode);

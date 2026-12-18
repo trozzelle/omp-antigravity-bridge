@@ -52,7 +52,7 @@ export interface AcpConnectionOptions {
 	bin: string;
 	binArgs?: string[];
 	/** Native agy only: filter per-pid bridges out of inherited global MCP. */
-	isolateHome?: boolean | { geminiHome?: string; parentDir?: string };
+	isolateHome?: boolean | { geminiHome?: string; parentDir?: string; readOnlySide?: boolean };
 	/** Lean agent mode: stage this agent file into the isolated home and run
 	 *  agy with `--agent <name>`. Undefined = off (the default agent). The
 	 *  file must exist before spawn (an unknown --agent makes session/new
@@ -198,14 +198,15 @@ export class AcpConnection {
 			throw new Error("lean agent mode requires an isolated home (isolateHome)");
 		}
 		if (this.#opts.isolateHome) {
-			this.#stagedHome = stageAgyHome(typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {});
+			const home = typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {};
+			this.#stagedHome = stageAgyHome(home);
 			// Deliver this session's approval gate group into the staged home:
 			// the ACP server honors hooks from config/hooks.json there (issue
 			// #18). No-op when the gate is off. A merge failure must not leak
 			// the staged home: release it and rethrow so the turn fails closed
 			// the same way a spawn failure does.
 			try {
-				mergeGateGroupIntoAcpHome(this.#stagedHome);
+				if (!home.readOnlySide) mergeGateGroupIntoAcpHome(this.#stagedHome);
 			} catch (err) {
 				this.#releaseHome();
 				throw err;

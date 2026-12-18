@@ -7,7 +7,9 @@ import type { Engine } from "../config.js";
 import { loadOmpSettingsLookup } from "./approval-settings.js";
 import { initHost, isOmpHost } from "./host.js";
 import { ModelChangeTracker } from "./model-change.js";
-import { createOneshotProvider, type OneshotProviderDeps } from "./oneshot-driver.js";
+import { createOneshotProvider } from "./oneshot-driver.js";
+import { createSideReads, type SideReadDeps } from "./side-reads.js";
+import type { BridgeStreamSimple } from "../runtime.js";
 import { loadTextWrap } from "./rows.js";
 import { isWorkerRealm, type SessionKind } from "./runtime.js";
 
@@ -40,17 +42,24 @@ export function watchOmpModelChanges(
 	});
 }
 
-/** OMP one-shot calls and /btw side turns get their own agy process
- *  (oneshot-driver.ts): on this session's stream-json driver they waited for
- *  its open turn and restarted its warm agy. Isolated home only: on the
- *  global config a throwaway agy would see other sessions' bridges.
- *  Undefined under pi, on ACP, or without an isolated home. */
+/** The realm routes only ephemeral requests here. A read-enabled /btw
+ *  question owns its own driver through the last tool round. Plain
+ *  stream-json one-shots still get their own short-lived process. */
 export function createOmpOneshots(
-	engine: Engine,
 	isolatedHome: boolean,
-	deps: OneshotProviderDeps,
-): ReturnType<typeof createOneshotProvider> | undefined {
-	return isOmpHost() && engine === "stream-json" && isolatedHome ? createOneshotProvider(deps) : undefined;
+	fallback: BridgeStreamSimple,
+	deps: SideReadDeps,
+): { streamSimple: BridgeStreamSimple; close(): Promise<void> } | undefined {
+	if (!isOmpHost()) return undefined;
+	const stream = deps.engine === "stream-json" && isolatedHome ? createOneshotProvider(deps) : undefined;
+	const side = deps.engine === "acp" || isolatedHome ? createSideReads(deps) : undefined;
+	return {
+		streamSimple: (model, context, options) =>
+			side?.tryStream(model, context, options) ?? (stream?.streamSimple ?? fallback)(model, context, options),
+		async close() {
+			await Promise.all([side?.close(), stream?.close()]);
+		},
+	};
 }
 
 /** The realm routing kind for this session. pi keeps upstream's routing: no

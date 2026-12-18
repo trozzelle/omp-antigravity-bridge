@@ -19,6 +19,7 @@
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
+import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
@@ -28,6 +29,7 @@ import {
 	createEditToolDefinition,
 	createWriteToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { warnToastText } from "../src/warn-toast.js";
 import {
 	entriesFromRaw,
 	FALLBACK_MODELS,
@@ -152,35 +154,6 @@ function resolveAgyBinary(): string {
 	return process.env.AGY_BIN || "agy";
 }
 
-/** Map a warn-tier bridge event onto its user-facing toast text, or undefined
- *  for silent exceptions (aborts, connection exits). */
-export function formatWarningToast(event: string, data?: unknown): string | undefined {
-	if (event.startsWith("abort:") || event === "connection-exited") return undefined;
-	const d = (data ?? {}) as Record<string, unknown>;
-	if (event === "round-trip-fail") {
-		return `Bridge tool call failed: ${String(d.name ?? "tool")} (${String(d.reason ?? "unknown")})`;
-	}
-	if (event === "stall" || event.startsWith("stall:")) {
-		return "Antigravity stalled with no output; the turn was stopped";
-	}
-	if (event === "timeout" || event.startsWith("timeout:")) {
-		return "Antigravity turn timed out";
-	}
-	if (event.startsWith("exit:") && event !== "exit:0") {
-		return "Antigravity process exited unexpectedly";
-	}
-	if (event === "turn-error") {
-		return `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
-	}
-	if (event === "acp-message-over-budget") {
-		return `This message is ${String(d.bytes ?? "")} bytes; Antigravity reliably reads about ${String(d.budget ?? "")} per turn, so no context summary rides along and agy may cut the rest, ending included`;
-	}
-	if (event === "sync-budget-fallback") {
-		return "Session history and its attachments no longer fit one Antigravity turn; using the digest handoff until the session is compacted";
-	}
-	return `Antigravity warning: ${event}`;
-}
-
 export default async function (pi: ExtensionAPI): Promise<void> {
 	// Per-factory UI reference so child session_shutdown never clears the
 	// parent's UI context.
@@ -236,11 +209,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// Warn tier = user-facing: the default file log keeps ONLY errors (zero
 	// routine disk traffic), so a warn that never reaches the UI is lost.
 	// Every warn toasts here instead; AGY_DEBUG=1 restores the full file
-	// trail. Silent exceptions: deliberate aborts (pi already shows
-	// "Operation aborted") and connection exits (the turn's own error block
-	// carries real crashes). call-tool-fail needs no exclusion here: its tier
-	// is debug or error, never warn. No UI (headless): warn text falls back
-	// to stderr.
+	// trail. Event classification and the silent set live in warnToastText.
+	// No UI (headless): warn text falls back to stderr.
 	const rawFileLog = fileLog.log.bind(fileLog);
 	fileLog.log = (event, data, level) => {
 		// Turn-killing stalls/timeouts are failures, not routine: persist them
@@ -249,8 +219,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const isTimeout = event === "timeout" || event.startsWith("timeout:");
 		rawFileLog(event, data, level === "warn" && (isStall || isTimeout) ? "error" : level);
 		if (level !== "warn") return;
-		const text = formatWarningToast(event, data);
-		if (!text) return;
+		const text = warnToastText(event, data);
+		if (text === null) return;
 		if (activeUi) activeUi.notify(text, "warning");
 		else console.error(`[antigravity-bridge] ${text}`);
 	};
@@ -375,12 +345,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		fileLog.log("stream-home-skipped", { reason: "AGY_AGENTS_ROOT override" }, "info");
 	} else if (engine === "stream-json") {
 		const version = streamHomeProbe?.version ?? "unknown";
-		const why =
-			streamHomeProbe?.detail === "timeout"
-				? `the agy --gemini_dir probe timed out (agy ${version})`
-				: streamHomeProbe?.detail === "spawn-failure"
-					? `the agy --gemini_dir probe failed to run (agy ${version})`
-					: `agy ${version} refused --gemini_dir`;
+		const why = {
+			timeout: `the agy --gemini_dir probe timed out (agy ${version})`,
+			"spawn-failure": `the agy --gemini_dir probe failed to run (agy ${version})`,
+			ignored: "agy did not list the isolated home's MCP entry",
+			refused: `agy ${version} refused --gemini_dir`,
+		}[streamHomeProbe?.detail ?? "refused"];
 		streamHome.fallbackReason = why;
 		fileLog.log("gemini-dir-refused", { version, detail: streamHomeProbe?.detail ?? "refused" }, "warn");
 	}
@@ -600,15 +570,22 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			log: (msg, data, level) => fileLog.log(msg, data, level ?? "info"),
 		});
 	});
-	// Pi's normal footer receives the incremental usage above. Mark the
-	// numbers as estimates in the status area too; ACP currently drops the
-	// SDK's exact usage metadata before it reaches the client.
+	// Pi's normal footer receives the incremental usage above. Mirror it in
+	// the status area: exact PromptResponse.usage (with cacheRead) arrives
+	// only at message_end, mid-turn updates carry synthetic estimates.
 	if (engine === "acp") {
+		type AcpUsageCounts = Pick<Usage, "input" | "output" | "cacheRead">;
+		type UsagePhase = "update" | "end";
 		let lastUsageStatus = "";
-		// Per-session usage accumulator. Replace-per-message, never sum-per-event:
+		// Per-run usage accumulator (agent_end clears). Replace-per-message, never sum-per-event:
 		// message_update refires with growing totals while an assistant message
-		// streams, so adding on every event would double-count.
-		const usageByMessage = new Map<number, { input: number; output: number; cacheRead: number }>();
+		// streams, so adding on every event would double-count. Exact
+		// PromptResponse.usage (with cachedReadTokens -> cacheRead) only arrives
+		// at message_end, where a completed prompt supersedes any synthetic/empty
+		// mid-turn toolUse entries from the same prompt without touching earlier
+		// completed prompts in the same agent run.
+		const usageByMessage = new Map<number, AcpUsageCounts>();
+		const pendingMidTurnTimestamps = new Set<number>();
 		let usageTurnStart = { calls: 0, input: 0, output: 0, cacheRead: 0 };
 		const usageSums = () => {
 			let input = 0;
@@ -621,23 +598,52 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			}
 			return { input, output, cacheRead, calls: usageByMessage.size };
 		};
-		pi.on("agent_start", () => {
-			usageTurnStart = usageSums();
-		});
-		pi.on("message_update", (event, ctx) => {
-			if (!ctx.hasUI || event.message.role !== "assistant" || event.message.provider !== "antigravity" || loadConfig().acp.usageEstimate === "off") return;
-			const { input, output, cacheRead } = event.message.usage;
+		const recordAssistantUsage = (
+			message: AssistantMessage,
+			ctx: { hasUI: boolean; ui: ExtensionUIContext },
+			phase: UsagePhase,
+		) => {
+			if (!ctx.hasUI || message.provider !== "antigravity" || loadConfig().acp.usageEstimate === "off") return;
+			const { input, output, cacheRead } = message.usage;
+			const ts = message.timestamp;
+			const isCompletedPrompt = phase === "end" && message.stopReason !== "toolUse";
+			if (isCompletedPrompt) {
+				if (cacheRead > 0) {
+					// Exact PromptResponse.usage covers the entire ACP prompt; drop any
+					// earlier synthetic/empty mid-turn toolUse entries from this prompt
+					// so they don't dilute cachePct or double-count calls.
+					for (const prevTs of pendingMidTurnTimestamps) {
+						if (prevTs !== ts && (usageByMessage.get(prevTs)?.cacheRead ?? 0) === 0) {
+							usageByMessage.delete(prevTs);
+						}
+					}
+				}
+				// End of this prompt: never let a later queued prompt erase this one.
+				pendingMidTurnTimestamps.clear();
+			} else {
+				pendingMidTurnTimestamps.add(ts);
+			}
 			// AssistantMessage carries no id; the request-start timestamp is the
 			// per-inference key and is stable across streaming updates.
-			usageByMessage.set(event.message.timestamp, { input, output, cacheRead });
+			usageByMessage.set(ts, { input, output, cacheRead });
 			const sums = usageSums();
 			const cacheBase = sums.input + sums.cacheRead;
-			const cachePct = cacheBase > 0 ? Math.round((sums.cacheRead / cacheBase) * 100) : 0;
-			const status = ctx.ui.theme.fg("dim", `ACP ≈ ${input} in / ${output} out · cache ${cachePct}% · ${sums.calls} calls`);
+			const cacheLabel = sums.cacheRead > 0 && cacheBase > 0 ? `${Math.round((sums.cacheRead / cacheBase) * 100)}%` : "—";
+			const status = ctx.ui.theme.fg("dim", `ACP ≈ ${input} in / ${output} out · cache ${cacheLabel} · ${sums.calls} calls`);
 			if (status !== lastUsageStatus) {
 				lastUsageStatus = status;
 				ctx.ui.setStatus("agy-usage", status);
 			}
+		};
+		pi.on("agent_start", () => {
+			pendingMidTurnTimestamps.clear();
+			usageTurnStart = { calls: 0, input: 0, output: 0, cacheRead: 0 };
+		});
+		pi.on("message_update", (event, ctx) => {
+			if (event.message.role === "assistant") recordAssistantUsage(event.message, ctx, "update");
+		});
+		pi.on("message_end", (event, ctx) => {
+			if (event.message.role === "assistant") recordAssistantUsage(event.message, ctx, "end");
 		});
 		const clearUsageStatus = (_event: unknown, ctx: { hasUI: boolean; ui: ExtensionUIContext }) => {
 			const sums = usageSums();
@@ -657,6 +663,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		pi.on("agent_end", (event, ctx) => {
 			clearUsageStatus(event, ctx);
 			usageByMessage.clear();
+			pendingMidTurnTimestamps.clear();
 			pendingNativeTools = 0;
 			closePollRun();
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
@@ -863,11 +870,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// Same condition listTools uses to offer activate_skill.
 		skillsToolOffered: () => bridgeSkillCount > 0 && loadConfig().bridgeTools !== "none",
 	});
-	const oneshots = createOmpOneshots(engine, streamHome.isolated, {
+	const oneshots = createOmpOneshots(streamHome.isolated, streamSimple, {
+		engine, bin: binary, leanAgent,
+		attachSideReads: surface => realmSession?.attachSideReads(surface),
+		// Side reads run in OMP's own slate on both engines. Apply the same
+		// active, hidden and mode filters as direct ACP builtins.
+		tools: () => bridgedPiTools(pi.getAllTools(), pi.getActiveTools(), loadConfig().bridgeTools, hiddenBridgeTools, "acp"),
 		entries,
 		store,
 		log: fileLog.log.bind(fileLog),
-		driverLog: streamDriver.log,
+		driverLog: engine === "acp" ? acpLog : streamDriver.log,
 		gateUnavailable: () => gateUnavailable,
 	});
 
@@ -1575,9 +1587,12 @@ interface PendingConfig {
 	acp?: Partial<AcpConfig>;
 }
 
-/** Doctor line for direct-tools.txt: which names are live, which ignored and
- *  why (the file is a silent no-op in four ways: lean, stream-json, codemode
- *  mode, inactive names), and the apply-on-reload semantics. */
+/** OMP's /reload refreshes context but does not re-run extension factories. */
+function restartHint(): string {
+	return isOmpHost() ? "Restart OMP to apply." : "Takes effect on the next pi start (or /reload).";
+}
+
+/** Which direct-tools.txt names are live and when edits take effect. */
 function doctorDirectToolsLines(ctx: AgyCommandCtx): string[] {
 	const names = [...readDirectTools()];
 	if (names.length === 0) return [];
@@ -1601,7 +1616,7 @@ function doctorDirectToolsLines(ctx: AgyCommandCtx): string[] {
 		ignored.length > 0 ? `ignored: ${ignored.join(", ")}` : "",
 		size,
 	].filter(Boolean).join("; ");
-	return [`  direct-tools:  ${parts} (edits apply on the next conversation or /reload)`];
+	return [`  direct-tools:  ${parts} (edits apply on the next conversation or ${isOmpHost() ? "OMP restart" : "/reload"})`];
 }
 
 function settingsRows(ctx: AgyCommandCtx): string[] {
@@ -1762,10 +1777,10 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					}
 					const next = saveConfig({ engine: val });
 					if (next.engine !== "acp") {
-						ui?.notify("engine set to stream-json. Takes effect on the next pi start (or /reload).", "info");
+						ui?.notify(`engine set to stream-json. ${restartHint()}`, "info");
 						return;
 					}
-					ui?.notify("engine set to acp. Turns will use `agy acp` and the CLI's existing authentication. Takes effect on the next pi start (or /reload).", "info");
+					ui?.notify(`engine set to acp. Turns will use \`agy acp\` and the CLI's existing authentication. ${restartHint()}`, "info");
 					void ctx.checkAgySetup(cmdCtx, "acp", true);
 				} else if (!val && mode === "tui" && ui) {
 					// Same modal as the first-run wizard: switching engines deserves
@@ -2147,8 +2162,8 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					const next = saveConfig({ bridgeTools: val });
 					ui?.notify(
 						ctx.getMcpPort() === null
-							? `bridge ${next.bridgeTools}. The bridge server is not running; /reload to apply.`
-							: `bridge ${next.bridgeTools}. The active catalog and call guard update now; ACP may keep cached tool schemas until a session reloads or an agy process restarts (/reload applies it).`,
+							? `bridge ${next.bridgeTools}. The bridge server is not running. ${restartHint()}`
+							: `bridge ${next.bridgeTools}. The active catalog and call guard update now. ${isOmpHost() ? "Restart OMP to refresh cached ACP tool schemas." : "ACP may keep cached tool schemas until a session reloads or an agy process restarts (/reload applies it)."}`,
 						"info",
 					);
 					if (val === "codemode" && !pi.getActiveTools().includes("codemode")) {
@@ -2196,9 +2211,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				if (val === "on" || val === "off") {
 					const next = saveConfig({ askTool: val === "on" });
 					ui?.notify(
-						next.askTool
-							? "AskAntigravity tool on. Registered on the next pi start (or /reload)."
-							: "AskAntigravity tool off. It is removed from the model's tool list on the next pi start (or /reload). Provider and models stay.",
+						`AskAntigravity tool ${next.askTool ? "on." : "off. Provider and models stay."} ${restartHint()}`,
 						"info",
 					);
 				} else {
@@ -2210,9 +2223,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				if (val === "on" || val === "off") {
 					const next = saveConfig({ webTools: val === "on" });
 					ui?.notify(
-						next.webTools
-							? "Web tools on: agy_web_search and agy_read_url register on the next pi start (or /reload). Each call spends Antigravity quota."
-							: "Web tools off: agy_web_search and agy_read_url will not register on the next pi start (or /reload).",
+						`Web tools (agy_web_search and agy_read_url) ${next.webTools ? "on. Each call spends Antigravity quota." : "off."} ${restartHint()}`,
 						"info",
 					);
 				} else {
@@ -2322,7 +2333,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "ask",
 			label: "AskAntigravity tool",
 			description:
-				"Register the AskAntigravity one-shot delegation tool. off removes it from the model's tool list (provider and models stay, even with the separate pi-ask-antigravity package installed). Takes effect on the next pi start (or /reload).",
+				`Register the AskAntigravity one-shot delegation tool. off removes it from the model's tool list (provider and models stay, even with the separate pi-ask-antigravity package installed). ${restartHint()}`,
 			currentValue: config.askTool ? "on" : "off",
 			values: ["on", "off"],
 		},
@@ -2330,7 +2341,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "web",
 			label: "Web tools",
 			description:
-				"Register agy_web_search + agy_read_url as Pi tools for ANY provider. Default off: Antigravity sessions already have native web tools, and each call spends Antigravity quota. Takes effect on the next pi start (or /reload).",
+				`Register agy_web_search + agy_read_url as Pi tools for ANY provider. Default off: Antigravity sessions already have native web tools, and each call spends Antigravity quota. ${restartHint()}`,
 			currentValue: config.webTools ? "on" : "off",
 			values: ["on", "off"],
 		},
@@ -2486,7 +2497,8 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 		]
 			.filter(Boolean)
 			.join(", ");
-		ui.notify(`Saved: ${changed}`, "info");
+		const restart = isOmpHost() && (pending.askTool !== undefined || pending.webTools !== undefined);
+		ui.notify(`Saved: ${changed}${restart ? `. ${restartHint()}` : ""}`, "info");
 	} catch (err) {
 		ui.notify(
 			`Failed to save config: ${err instanceof Error ? err.message : String(err)}`,

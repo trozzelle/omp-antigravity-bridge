@@ -204,6 +204,23 @@ describe("bridge listener", () => {
 		expect(calls).toEqual(["parent_probe:echo"]);
 	});
 
+	it("revokes the side route with its owner without closing the main listener", async () => {
+		const realm = ompRealm();
+		const parent = realm.join(fakeSession("parent", "main").port);
+		const main = endpoint(await parent.attachBridge(surface("parent_probe", []), () => {}));
+		const child = realm.join(fakeSession("child", "sub").port);
+		await child.attachBridge(surface("child_probe", []), () => {});
+		const side = child.attachSideReads(surface("read", []))!;
+		expect(listedTools(await rpc(side.port, side.token, "tools/list", {}))).toEqual(["read"]);
+		await child.leave();
+		const response = await fetch(`http://127.0.0.1:${side.port}/mcp`, {
+			method: "POST", headers: { [TOKEN_HEADER]: side.token }, body: "{}",
+		});
+		expect(response.status).toBe(403);
+		expect(child.attachSideReads(surface("read", []))).toBeUndefined();
+		expect(listedTools(await rpc(main.port, main.token, "tools/list", {}))).toEqual(["parent_probe"]);
+	});
+
 	it("keeps the parent's listener, add-dir and hook script when a subagent leaves", async () => {
 		const realm = ompRealm();
 		const parentSession = realm.join(fakeSession("sid-parent", "main").port);

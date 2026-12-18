@@ -141,6 +141,7 @@ test("describeAgyVersionCheck: every status renders", () => {
 const PROBE_BIN = path.join(import.meta.dirname, "helpers", "fake-agy-probe", "agy");
 
 function withProbeEnv(env: Record<string, string>): () => void {
+	resetAgyVersionCache();
 	const saved: Record<string, string | undefined> = {};
 	for (const [k, v] of Object.entries(env)) {
 		saved[k] = process.env[k];
@@ -179,6 +180,19 @@ test("probeGeminiDirFlag: a refused flag falls back (issue #14)", async () => {
 		const r = await probeGeminiDirFlag(PROBE_BIN);
 		assert.equal(r.supported, false);
 		assert.equal(r.unverifiedVersion, false);
+	} finally {
+		restore();
+		resetGeminiDirProbeCache();
+	}
+});
+
+test("probeGeminiDirFlag: a successful version or listing from the wrong home does not establish isolation", async () => {
+	resetGeminiDirProbeCache();
+	const restore = withProbeEnv({ IGNORE_GEMINI_DIR: "1" });
+	try {
+		const probe = await probeGeminiDirFlag(PROBE_BIN);
+		assert.equal(probe.supported, false);
+		assert.equal(probe.detail, "ignored");
 	} finally {
 		restore();
 		resetGeminiDirProbeCache();

@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto";
 import type { UsageEstimate } from "../config.js";
 import { AcpConnection, type AcpMcpServer, type AcpPermissionRequest } from "./connection.js";
 import { OutboundFrameBudgetError } from "./frame-pack.js";
-import type { AcpPermissionHandler } from "./connection.js";
+import type { AcpConnectionOptions, AcpPermissionHandler } from "./connection.js";
 import { JsonRpcTimeoutError } from "./jsonrpc.js";
 import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.js";
 import { redactText } from "../redact.js";
@@ -98,7 +98,7 @@ export interface AcpDriverOptions {
 	/** Extra argv (production: ["acp"]; tests: fake-server script). */
 	binArgs?: string[] | (() => string[]);
 	/** Native agy only: isolate inherited global MCP from other pi sessions. */
-	isolateHome?: boolean;
+	isolateHome?: AcpConnectionOptions["isolateHome"];
 	/** Lean agent mode, resolved once per spawn. When defined, the connection
 	 *  stages the agent file into the isolated home and `--agent <name>` is
 	 *  appended to the spawned argv. Undefined = off. Resolving HERE (not in

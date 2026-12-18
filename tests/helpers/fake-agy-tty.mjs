@@ -29,7 +29,9 @@ const r = report();
 const out = process.env.TTY_PROBE_OUT;
 if (out) writeFileSync(out, JSON.stringify(r));
 
-if (process.argv.slice(2).includes("--agent")) {
+if (process.argv[2] === "--gemini_dir" && process.argv[4] === "mcp") {
+	console.log(Object.keys(JSON.parse(readFileSync(`${process.argv[3]}/config/mcp_config.json`, "utf8")).mcpServers).join("\n"));
+} else if (process.argv.slice(2).includes("--agent")) {
 	line({ event: "init", init: { cwd: process.cwd() } });
 	line({
 		event: "step_update",

@@ -91,6 +91,8 @@ export interface BridgeAttachResult {
 }
 
 export interface RealmSession {
+	/** OMP /btw routes are scoped to this member and never accept approvals. */
+	attachSideReads(surface: Pick<McpBridgeDeps, "listTools" | "onToolCall">): { port: number; token: string; remove(): void } | undefined;
 	attachBridge(deps: McpBridgeDeps, log: (event: string, data?: unknown) => void): Promise<BridgeAttachResult>;
 	/** Attribute a summarizer call (compaction, branch summary) to this session: pi mints a fresh routing id, but its AbortSignal reaches streamSimple unchanged. */
 	claim(signal: AbortSignal | undefined): void;
@@ -139,14 +141,29 @@ class Realm implements BridgeRealm {
 		const member: Member = { port };
 		this.#members.add(member);
 		let left = false;
+		const sideRoutes = new Set<() => void>();
 		return {
 			attachBridge: (deps, log) => this.#attach(member, deps, log),
+			attachSideReads: ({ listTools, onToolCall }) => {
+				if (left || !port.kind || !member.bridge || !this.#server) return undefined;
+				const route = this.#server.addRoute({ listTools, onToolCall });
+				sideRoutes.add(route.remove);
+				return {
+					port: this.#server.port,
+					token: route.token,
+					remove() {
+						if (sideRoutes.delete(route.remove)) route.remove();
+					},
+				};
+			},
 			claim: (signal) => {
 				if (signal) this.#claims.set(signal, member);
 			},
 			leave: async () => {
 				if (left) return;
 				left = true;
+				for (const remove of sideRoutes) remove();
+				sideRoutes.clear();
 				member.route?.remove();
 				this.#members.delete(member);
 				if (this.#members.size === 0) await this.#teardown();
