@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: the ACP message-cut probe now measures the combined UTF-8 size of the reference and question, supports mixed and multibyte text, and reports a miss when the reply quotes the marker without answering the question (diagnostics)
 
 ## v1.23.4-omp.1 - 2026-12-16
 
