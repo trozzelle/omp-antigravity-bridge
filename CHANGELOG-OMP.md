@@ -7,7 +7,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 - omp: verify that stream-json actually discovers the requested private MCP home instead of trusting `--version`, which can ignore unknown flags (isolation) [upstreamable]
 - omp: `/agy` points to an OMP restart for extension changes that `/reload` cannot apply (settings)
 - omp: `/btw` can use OMP's read-only tools without waiting behind the main turn or consuming its tool results (side questions)
-- omp: cancelled `/btw` reads stop without a shutdown error; ACP failures show the usual warnings, and unusable hook files no longer block side questions (side questions)
+- omp: cancelled `/btw` reads stop without a shutdown error; ACP failures show the usual warnings, and malformed or read-only hook files no longer block side questions (side questions)
 - omp: tested with OMP 19.8.2 and agy 1.6.0; CI installs OMP 19.8.2 (packaging, docs)
 
 ### Dropped (now shipped upstream)

@@ -44,15 +44,20 @@ test("ACP home preserves shared state but filters every bridge registration from
 	assert.equal(fs.readFileSync(path.join(geminiHome, "antigravity-cli", "settings.json"), "utf8"), '{"queuedMessages":"send-immediately"}\n');
 });
 
-test("a side home keeps user hooks but has no inherited MCP servers or main approval route", () => {
-	const { geminiHome, parentDir } = fixture();
+test("a side home preserves managed read-only hooks without inheriting MCP servers or the main approval route", () => {
+	const { root, geminiHome, parentDir } = fixture();
 	const hooks = { user: { enabled: true } };
-	fs.writeFileSync(path.join(geminiHome, "config", "hooks.json"), JSON.stringify(hooks));
+	const managed = path.join(root, "managed-hooks.json");
+	fs.writeFileSync(managed, JSON.stringify(hooks), { mode: 0o444 });
+	fs.symlinkSync(managed, path.join(geminiHome, "config", "hooks.json"));
 	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), JSON.stringify({ mcpServers: { foreign: { command: "echo" } } }));
 	const staged = stageAgyHome({ geminiHome, parentDir, readOnlySide: true });
 	const config = JSON.parse(fs.readFileSync(path.join(staged, "config", "mcp_config.json"), "utf8"));
 	assert.deepEqual(config.mcpServers, {});
-	const local = JSON.parse(fs.readFileSync(path.join(staged, "config", "hooks.json"), "utf8"));
+	const stagedHooks = path.join(staged, "config", "hooks.json");
+	assert.equal(fs.statSync(stagedHooks).mode & 0o777, 0o600);
+	assert.equal(fs.statSync(managed).mode & 0o777, 0o444);
+	const local = JSON.parse(fs.readFileSync(stagedHooks, "utf8"));
 	assert.deepEqual(local.user, hooks.user);
 	const rule = local["pi-bridge-side"].PreToolUse[0];
 	for (const name of ["write_file", "edit_file", "run_command"]) assert.match(name, new RegExp(rule.matcher));
