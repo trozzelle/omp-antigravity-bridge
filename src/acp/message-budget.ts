@@ -6,18 +6,12 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { DigestOptions, DigestResult } from "../provider.js";
 
-/** One ACP session/prompt message, resource blocks and prompt text together,
- *  in UTF-8 bytes. agy cuts a larger message and the cut takes the
- *  trailing question block with it (scripts/omp/probe-acp-message-cut.mjs;
- *  agy 1.5.30, 2026-12-12: a 300,064-byte prose block kept its first 191,401
- *  bytes and a 100,108-byte one arrived whole; agy 1.5.22,
- *  2026-12-02: a 500,096-byte prose block kept its first 191,401 bytes, and
- *  prose blocks of 300k to 1M chars all lost their end; the cut point moves
- *  with the content, so it is no plain byte, word or model-token count).
- *  Prose and dense JSON blocks of 100k ASCII chars both kept both ends; 96k
- *  leaves margin. Counting bytes keeps multibyte text (3 bytes per CJK char)
- *  inside the same measured margin. */
-export const ACP_MESSAGE_BUDGET_BYTES = 96_000;
+/** Combined UTF-8 bytes of prompt and resource text, separate from the 3 MiB
+ *  frame limit. agy 1.5.22 through 1.6.0 cut prose near 191,401 bytes.
+ *  On 1.6.0 both mixed and multibyte inputs answered the trailing question
+ *  at 190,000 bytes and missed it at 192,000 (scripts/omp/probe-acp-message-cut.mjs).
+ *  Leave room for variation between messages and releases. */
+export const ACP_MESSAGE_BUDGET_BYTES = 160_000;
 
 /** Digest cap meaning "no per-turn cap": the room the prompt text leaves in
  *  the message bounds the digest instead. For conversations that know only

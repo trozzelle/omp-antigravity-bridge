@@ -227,13 +227,13 @@ describe("OMP calls and the ACP message budget warning", () => {
 });
 
 describe("OMP /handoff digest budget on ACP", () => {
-	// A long session: 40 exchanges of ~3k chars each, far past the 24k cap.
+	// Enough exchanges to fill the whole ACP message, not just the per-turn cap.
 	const longSession = () =>
 		ompContext({
 			systemPrompt: OMP_SYSTEM_PROMPT,
 			tools: OMP_TOOLS,
 			messages: [
-				...Array.from({ length: 40 }, (_, i) => [ompUser(`step ${i}: ${"u".repeat(500)}`), ompAssistant(`done ${i}: ${"a".repeat(2500)}`)]).flat(),
+				...Array.from({ length: 60 }, (_, i) => [ompUser(`step ${i}: ${"u".repeat(500)}`), ompAssistant(`done ${i}: ${"a".repeat(2500)}`)]).flat(),
 				ompUser("Write a handoff document. Start with ## Goal."),
 			],
 		});
@@ -243,7 +243,7 @@ describe("OMP /handoff digest budget on ACP", () => {
 
 	it("gives a handoff call the whole-message budget, prompt text included", async () => {
 		const { request } = await turn(longSession(), { ...agentOptions(sideId), toolChoice: "none" }, false);
-		expect(blockBytes(request) - framing).toBeGreaterThan(60_000);
+		expect(blockBytes(request) - framing).toBeGreaterThan(ACP_MESSAGE_BUDGET_BYTES - 10_000);
 		expect(blockBytes(request) + Buffer.byteLength(request?.prompt ?? "", "utf8")).toBeLessThanOrEqual(ACP_MESSAGE_BUDGET_BYTES);
 	});
 

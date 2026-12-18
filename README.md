@@ -72,14 +72,14 @@ Both use the same `agy` install and sign-in. To switch, run `/agy engine acp|str
 
 ### Tool bridge
 
-While an Antigravity model is active, agy can call your OMP tools through a local MCP server inside OMP (bound to `127.0.0.1`, protected by a per-session token). The calls run in OMP's own tool loop, so they get OMP's normal cards, approvals and hooks. A call that takes longer than about 20 seconds (two minutes for subagent tools such as OMP's `task`) returns a handle that agy polls, and it can run for up to 30 minutes. agy also gets an `activate_skill` tool for your skills.
+While an Antigravity model is active, agy can call your OMP tools through a local MCP server inside OMP (bound to `127.0.0.1`, protected by a per-session token). The calls run in OMP's own tool loop, so they get OMP's normal cards, approvals and hooks. By default a call that takes longer than about 20 seconds (two minutes for subagent tools such as OMP's `task`) returns a handle that agy polls for up to 30 minutes. If agy stops polling at the bridge's request, the result arrives as the next message. agy also gets an `activate_skill` tool for your skills.
 
-`/agy bridge all|mcp|codemode|none` sets what agy can see: all of them (the default), only MCP tools and skills, only the host's `codemode` tool (which must be active, so agy reaches the other tools from scripts), or none. `/agy tools hide <name>` hides one tool for the session. If agy can see other delegation tools such as `AskClaude`, it can hand work to other models, and you pay for those calls.
+`/agy bridge all|mcp|codemode|none` sets what agy can see: all eligible tools (the default), only MCP tools and skills, the host's `codemode` tool plus tools available outside its scripts, or none. In `codemode` mode, model-only tools and eligible `direct-tools.txt` entries are direct calls; script-only and deferred tools stay out of the discovery list. `/agy tools hide <name>` hides one tool for the session. If agy can see other delegation tools such as `AskClaude`, it can hand work to other models, and you pay for those calls.
 
 You can also steer agy toward specific extensions or promote tools into the direct ACP catalog without changing bridge code:
 
 - `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/prompt-append.md` — appended verbatim to the system prompt block sent to agy (capped at 16,384 characters; skipped in lean-agent mode).
-- `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/direct-tools.txt` — one active tool name per line (`#` comments) to expose directly in ACP `tools/list` with its full schema instead of behind `bridge_tool_info` / `bridge_call_tool` (ACP `all`/`mcp` modes only; edits apply on the next conversation or `/reload`).
+- `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/direct-tools.txt` — one eligible tool name per line (`#` comments) to expose directly in ACP `tools/list` with its full schema instead of behind `bridge_tool_info` / `bridge_call_tool` (ACP `all`, `mcp` and `codemode` modes, except with a lean agent). Start a new conversation or restart OMP to refresh cached declarations.
 
 ### AskAntigravity
 
@@ -115,6 +115,9 @@ Without the gate, agy runs commands without asking, like every other tool in a y
 | --- | --- | --- | --- |
 | `engine` (restart to apply) | `acp` | `/agy engine acp\|stream-json` | `AGY_ENGINE` |
 | `bridgeTools` | `all` | `/agy bridge all\|mcp\|codemode\|none` | `AGY_BRIDGE_TOOLS` |
+| `pollHandoffAfter`: still-running poll answers before handing off to the next turn (`0`–`20`; `0` skips polling) | `3` | | `AGY_POLL_HANDOFF_AFTER` |
+| `escalateLongToolsMs`: wait before handing a poll handle to `task`, other delegation tools and tools listed in `escalateLongTools` (`5000`–`150000` ms) | `120000` | | `AGY_ESCALATE_LONG_TOOLS_MS` |
+| `escalatedTimeoutMs`: time allowed after a call gets a poll handle (`60000`–`14400000` ms) | `1800000` | | `AGY_ESCALATED_TIMEOUT_MS` |
 | `askTool` (restart to apply) | `on` | `/agy ask on\|off` | `AGY_ASK_TOOL` |
 | `webTools` (restart to apply) | `off` | `/agy web on\|off` | `AGY_WEB_TOOLS` |
 | `backgroundWatch`: watch agy's native background task logs and wake the model when they go quiet | `on` | | `AGY_BACKGROUND_WATCH` |
@@ -122,7 +125,7 @@ Without the gate, agy runs commands without asking, like every other tool in a y
 | `systemPrompt`: send your context files, skills list and appended system prompt to new agy conversations; on ACP, mid-session changes ship as update blocks | `on` | `/agy system-prompt on\|off` | `AGY_SYSTEM_PROMPT` |
 | `acp.nativeSteps`: show agy's own tool steps (ACP) as `inline` trace lines in the reply's thinking, or as `cards` that OMP draws below the finished reply | `inline` | `/agy steps inline\|cards` | `AGY_NATIVE_STEPS` |
 | `acp.leanAgentOptIn`: run ACP with a staged lean agent (bridge MCP tools only, no native agy tools; config/env opt-in only, restart to apply) | `off` | | `AGY_ACP_LEAN_AGENT_OPT_IN` |
-| `acp.digestMaxChars`: max characters for ACP context digests (`4000`–`120000`, clamped to the 96,000-byte ACP message budget) | `24000` | | `AGY_ACP_DIGEST_MAX_CHARS` |
+| `acp.digestMaxChars`: max characters for ACP context digests (`4000`–`120000`, subject to the 160,000-byte budget for prompt and context together) | `24000` | | `AGY_ACP_DIGEST_MAX_CHARS` |
 | `readOnly`: refuse every turn | `off` | `/agy readonly on\|off` | `AGY_READONLY` |
 | `skipPermissions`: auto-approve agy's own permission prompts (needed headless) | `on` | `/agy permissions on\|off` | `AGY_SKIP_PERMISSIONS` |
 | `turnTimeoutMin`: cap on one turn, in minutes; pauses while OMP tools run | `0` (no cap) in the TUI, `20` headless | `/agy timeout <1-1440\|off>` | `AGY_TURN_TIMEOUT_MIN` |

@@ -340,7 +340,7 @@ test("an over-budget history falls back to the digest flow and latches the sessi
 		// digest flow carries it within the budget.
 		const h = harness([{ conversationId: "conv-x" }, { conversationId: "conv-x" }]);
 		try {
-			const first = [user("y".repeat(120_000), 1), ownTurn("r", 2), user("question", 3)];
+			const first = [user("y".repeat(ACP_MESSAGE_BUDGET_BYTES), 1), ownTurn("r", 2), user("question", 3)];
 			await runTurn(h, first, "");
 			assert.ok(!h.logs.some((l) => l.event === "turn-error"), "the turn was not failed");
 			assert.equal(logged<{ latched?: boolean }>(h, "sync-budget-fallback")[0]?.latched, true, "the history overflow latches");
@@ -365,11 +365,11 @@ test("a prompt of the user's own with no history owed ships on sync with a warni
 		// warned, and the checkpoint covers it, so no later turn owes it again.
 		const h = harness([{ conversationId: "conv-x" }, { conversationId: "conv-x" }]);
 		try {
-			const big = "y".repeat(120_000);
+			const big = "y".repeat(ACP_MESSAGE_BUDGET_BYTES + 1);
 			const first = [user(big, 1)];
 			await runTurn(h, first, "");
 			const over = logged<{ bytes: number }>(h, "acp-message-over-budget");
-			assert.deepEqual(over, [{ bytes: 120_000, budget: ACP_MESSAGE_BUDGET_BYTES }], "the user is warned once");
+			assert.deepEqual(over, [{ bytes: big.length, budget: ACP_MESSAGE_BUDGET_BYTES }], "the user is warned once");
 			assert.equal(logged(h, "sync-budget-fallback").length, 0, "no fallback for the user's own prompt");
 			assert.equal(h.requests[0]!.prompt, big, "the prompt shipped as written");
 			assert.equal(h.requests[0]!.contextBlock, undefined, "no history was owed");
@@ -396,7 +396,7 @@ test("an oversized prompt with history owed latches on its own turn", async () =
 		// later with a record that lost its checkpoint in between.
 		const h = harness([{ conversationId: "conv-x" }, { conversationId: "conv-x" }]);
 		try {
-			const first = [user("hello", 1), ownTurn("ok", 2), user("y".repeat(120_000), 3)];
+			const first = [user("hello", 1), ownTurn("ok", 2), user("y".repeat(ACP_MESSAGE_BUDGET_BYTES + 1), 3)];
 			await runTurn(h, first, "");
 			const levels = h.logs.filter((l) => l.event === "sync-budget-fallback").map((l) => l.level);
 			assert.deepEqual(levels, ["warn"], "the overflow falls back once, with a warning");
@@ -415,14 +415,13 @@ test("an oversized prompt with history owed latches on its own turn", async () =
 test("under OMP a developer notice after the prompt keeps the prompt out of the owed history", async () => {
 	// OMP appends developer notices after the user's message; the provider's
 	// trailing run counts them as current input, and sync must agree, or the
-	// prompt ships twice (as owed history and as the prompt) and a ~48 KB
-	// prompt alone latches the session.
+	// prompt ships twice and can latch the session even when it fits alone.
 	__setHostForTests("omp");
 	try {
 		await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "off" }, async () => {
 			const h = harness([{ conversationId: "conv-x" }]);
 			try {
-				const big = "y".repeat(60_000);
+				const big = "y".repeat(ACP_MESSAGE_BUDGET_BYTES / 2 + 1);
 				const notice = { role: "developer", content: [{ type: "text", text: "Background job finished." }], timestamp: 2 } as unknown as Message;
 				// An agent-loop turn: OMP one-shot calls come without getToolContext.
 				await runTurn(h, [user(big, 1), notice], "", { getToolContext: () => undefined });
@@ -441,7 +440,8 @@ test("under OMP a developer notice after the prompt keeps the prompt out of the 
 	}
 });
 
-const bigReply = (n: number) => `${n}${"r".repeat(30_000)} end-of-reply-${n}`;
+const chunkSize = Math.ceil(ACP_MESSAGE_BUDGET_BYTES / 4);
+const bigReply = (n: number) => `${n}${"r".repeat(chunkSize)} end-of-reply-${n}`;
 const bigReplyTurn = (n: number): TurnScript => ({
 	conversationId: "conv-1",
 	response: bigReply(n),
@@ -449,12 +449,12 @@ const bigReplyTurn = (n: number): TurnScript => ({
 });
 
 /** A session that outgrew one ACP message without ever overflowing one: warm
- *  sync turns ship small deltas, so only a rebuild owes the whole ~120k-char
- *  history. Runs three warm turns (the three bigReplyTurns), then a fourth
+ *  sync turns ship small deltas, so only a rebuild owes all four chunks
+ *  plus framing. Runs three warm turns (the three bigReplyTurns), then a fourth
  *  whose script is the harness's next one; resolves to the transcript that
  *  fourth turn sent and the reason it stopped with. */
 async function outgrowOneMessage(h: Harness, systemPrompt = ""): Promise<{ transcript: Message[]; reason: string | undefined }> {
-	const transcript: Message[] = [user(`u1 ${"a".repeat(30_000)}`, 1)];
+	const transcript: Message[] = [user(`u1 ${"a".repeat(chunkSize)}`, 1)];
 	let reason = await runTurn(h, transcript, systemPrompt);
 	for (let n = 1; n <= 3; n++) {
 		transcript.push(ownTurn(bigReply(n), 10 * n), user(`u${n + 1}`, 10 * n + 1));
@@ -569,7 +569,7 @@ test("a dispatch fallback over a rebuild opens a fresh conversation instead of t
 		// conv-F either: it never received anything.
 		const h = harness([{ conversationId: "conv-F", failBeforePrompt: true }, { conversationId: "conv-new" }]);
 		try {
-			const u1 = user(`u1 ${"a".repeat(60_000)}`, 1);
+			const u1 = user(`u1 ${"a".repeat(ACP_MESSAGE_BUDGET_BYTES - 40_000)}`, 1);
 			assert.equal(await runTurn(h, [u1], SYS), "error");
 			const first = await readRecord(h);
 			assert.equal(first.conversationId, "conv-F");
@@ -624,13 +624,14 @@ test("prompt text that fits the budget but leaves no room for a digest ships wit
 test("digest mode on ACP shrinks the digest to fit the prompt into one message", async () => {
 	await withEnv({ AGY_HANDOFF: "digest", AGY_SYSTEM_PROMPT: "off" }, async () => {
 		// The history is many mid-size entries: the digest packs whole entries,
-		// newest first, so only the room the 85k prompt leaves (~10k of the 24k
+		// newest first, so only the room the prompt leaves (~10k of the 24k
 		// cap) decides how many ship. A few huge entries would be dropped whole
 		// by the packing and never exercise the room.
 		const foreignTurns = (from: number): Message[] => Array.from({ length: 30 }, (_, i) => foreignTurn("h".repeat(1_000), from + i));
 		const h = harness([{ conversationId: "conv-1" }, { conversationId: "conv-1" }]);
 		try {
-			const first = [...foreignTurns(1), user(`q ${"p".repeat(85_000)}`, 31)];
+			const promptSize = ACP_MESSAGE_BUDGET_BYTES - 11_000;
+			const first = [...foreignTurns(1), user(`q ${"p".repeat(promptSize)}`, 31)];
 			await runTurn(h, first, "");
 			const fresh = h.requests[0]!;
 			assert.ok(fresh.contextBlock, "a digest still ships");
@@ -638,8 +639,8 @@ test("digest mode on ACP shrinks the digest to fit the prompt into one message",
 			assert.ok(Buffer.byteLength(fresh.contextBlock.text, "utf8") > 8_000, "the room is used, not starved");
 
 			// The bound turn: its delta digest and its as-if-fresh variant get the
-			// same room beside the new 85k prompt.
-			await runTurn(h, [...first, ownTurn("ok", 32), ...foreignTurns(33), user(`d ${"e".repeat(85_000)}`, 63)], "");
+			// same room beside the new prompt.
+			await runTurn(h, [...first, ownTurn("ok", 32), ...foreignTurns(33), user(`d ${"e".repeat(promptSize)}`, 63)], "");
 			const bound = h.requests[1]!;
 			assert.equal(bound.conversationId, "conv-1", "the second turn is bound");
 			assert.ok(bound.contextBlock, "the bound turn ships the foreign delta");
@@ -654,15 +655,13 @@ test("digest mode on ACP shrinks the digest to fit the prompt into one message",
 
 test("digest mode on ACP counts bytes: a multibyte digest is cut to fit beside its prompt", async () => {
 	await withEnv({ AGY_HANDOFF: "digest", AGY_SYSTEM_PROMPT: "off" }, async () => {
-		// CJK is 3 bytes per UTF-16 unit. Each turn's history plus its prompt is
-		// ~80k chars, inside the budget when chars are counted, but ~160k bytes;
-		// the digest cap alone (24k chars, ~70k bytes) overflows a message that
-		// also carries a 40k prompt, so only a byte fit keeps the question in.
+		// A 24k-character CJK digest needs about 70k bytes. Leave only 56k.
+		const promptSize = ACP_MESSAGE_BUDGET_BYTES - 56_000;
 		const cjk = "漢".repeat(1_000);
 		const cjkHistory = (from: number): Message[] => Array.from({ length: 40 }, (_, i) => (i % 2 === 0 ? user(cjk, from + i) : foreignTurn(cjk, from + i)));
 		const h = harness([{ conversationId: "conv-1" }, { conversationId: "conv-1" }]);
 		try {
-			const first = [...cjkHistory(1), user(`q ${"p".repeat(40_000)}`, 41)];
+			const first = [...cjkHistory(1), user(`q ${"p".repeat(promptSize)}`, 41)];
 			await runTurn(h, first, "");
 			const fresh = h.requests[0]!;
 			assert.ok(fresh.contextBlock, "a digest still ships");
@@ -671,7 +670,7 @@ test("digest mode on ACP counts bytes: a multibyte digest is cut to fit beside i
 			assert.ok(Buffer.byteLength(fresh.contextBlock.text, "utf8") > 30_000, "the room is used, not starved");
 
 			// The bound turn: its delta digest and its as-if-fresh variant both fit.
-			await runTurn(h, [...first, ...cjkHistory(42), user(`d ${"e".repeat(40_000)}`, 82)], "");
+			await runTurn(h, [...first, ...cjkHistory(42), user(`d ${"e".repeat(promptSize)}`, 82)], "");
 			const bound = h.requests[1]!;
 			assert.equal(bound.conversationId, "conv-1", "the second turn is bound");
 			assert.ok(bound.contextBlock, "the bound turn ships the foreign delta");
@@ -688,11 +687,11 @@ test("the over-budget warning counts UTF-8 bytes: a CJK prompt under the char bu
 	await withEnv({ AGY_HANDOFF: "digest", AGY_SYSTEM_PROMPT: "off" }, async () => {
 		const h = harness([{ conversationId: "conv-1" }]);
 		try {
-			// 40k chars, 120k bytes
-			await runTurn(h, [user("漢".repeat(40_000), 1)], "");
+			const big = "漢".repeat(Math.floor(ACP_MESSAGE_BUDGET_BYTES / 3) + 1);
+			await runTurn(h, [user(big, 1)], "");
 			const over = h.logs.find((l) => l.event === "acp-message-over-budget");
 			assert.equal(over?.level, "warn", "the user is warned");
-			assert.deepEqual(over?.data, { bytes: 120_000, budget: ACP_MESSAGE_BUDGET_BYTES });
+			assert.deepEqual(over?.data, { bytes: Buffer.byteLength(big), budget: ACP_MESSAGE_BUDGET_BYTES });
 		} finally {
 			cleanup(h);
 		}
@@ -710,7 +709,7 @@ test("an over-budget prompt of the user's own warns and advances the watermark, 
 			const first = [user("hello", 1)];
 			await runTurn(h, first, "");
 
-			const big = "z".repeat(100_000);
+			const big = "z".repeat(ACP_MESSAGE_BUDGET_BYTES + 1);
 			const second = [...first, ownTurn("hi", 2), user(big, 3)];
 			await runTurn(h, second, "");
 			const oversized = h.requests[1]!;
@@ -739,7 +738,7 @@ test("an ephemeral call never warns about an over-budget message", async () => {
 		// bridge serialized; the warning is for a user's own prompt.
 		const h = harness([{ conversationId: "conv-e" }]);
 		try {
-			const big = [user("y".repeat(120_000), 1)];
+			const big = [user("y".repeat(ACP_MESSAGE_BUDGET_BYTES + 1), 1)];
 			await runTurn(h, big, "", { cacheRetention: "none" });
 			await runTurn(h, big, "", { disableContinuation: true });
 			assert.equal(h.requests.length, 2, "both calls shipped");
@@ -761,7 +760,7 @@ test("a first fallback turn that parks keeps the digest latch on its record", as
 		// again and re-discovers the same overflow.
 		const h = harness([{ conversationId: "conv-x", park: "call-1" }, { conversationId: "conv-x" }]);
 		try {
-			const first = [user("y".repeat(120_000), 1), ownTurn("r", 2), user("question", 3)];
+			const first = [user("y".repeat(ACP_MESSAGE_BUDGET_BYTES), 1), ownTurn("r", 2), user("question", 3)];
 			assert.equal(await runTurn(h, first, ""), "toolUse", "the turn parked on its bridge call");
 			assert.equal(logged<{ latched?: boolean }>(h, "sync-budget-fallback")[0]?.latched, true, "the history overflow latched");
 			const parked = await readRecord(h);
@@ -816,7 +815,7 @@ test("a system prompt that fills the message warns with the whole message's size
 		// must fire on what agy receives, not on the user's text alone.
 		const h = harness([{ conversationId: "conv-1" }]);
 		try {
-			await runTurn(h, [foreignTurn("earlier", 1), user("hi", 2)], "S".repeat(100_000));
+			await runTurn(h, [foreignTurn("earlier", 1), user("hi", 2)], "S".repeat(ACP_MESSAGE_BUDGET_BYTES));
 			const req = h.requests[0]!;
 			assert.ok(req.prompt.includes("SSSS") && req.prompt.endsWith("hi"), "the system prompt and the question ship");
 			assert.equal(req.contextBlock, undefined, "no digest beside a full message");
@@ -835,7 +834,7 @@ test("compaction clears the digest latch, and the next turn plans sync again", a
 	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "off" }, async () => {
 		const h = harness([{ conversationId: "conv-x" }, { conversationId: "conv-y" }]);
 		try {
-			await runTurn(h, [user("y".repeat(120_000), 1), ownTurn("r", 2), user("question", 3)], "");
+			await runTurn(h, [user("y".repeat(ACP_MESSAGE_BUDGET_BYTES), 1), ownTurn("r", 2), user("question", 3)], "");
 			assert.equal((await readRecord(h)).sync?.digestFallback, true, "the overflow latched");
 			const key = Object.keys(JSON.parse(fs.readFileSync(path.join(h.dir, "sessions.json"), "utf8")))[0]!;
 			assert.equal(rotateSessionOnCompaction(h.store, key), "conv-x", "compaction rotates the latched record");
@@ -856,7 +855,7 @@ const framing = Buffer.byteLength(acpDigest.block(""), "utf8");
 
 test("acpDigest.chars: the per-turn cap, shrunk to the bytes the prompt text leaves in one ACP message", () => {
 	assert.equal(acpDigest.chars(0, 24_000), 24_000);
-	assert.equal(acpDigest.chars(90_000, 24_000), ACP_MESSAGE_BUDGET_BYTES - 90_000 - framing);
+	assert.equal(acpDigest.chars(ACP_MESSAGE_BUDGET_BYTES - 6_000, 24_000), 6_000 - framing);
 	assert.equal(acpDigest.chars(ACP_MESSAGE_BUDGET_BYTES - framing, 24_000), null);
 	assert.equal(acpDigest.chars(10_000, ACP_MESSAGE_BUDGET_BYTES), ACP_MESSAGE_BUDGET_BYTES - 10_000 - framing);
 });
@@ -881,11 +880,21 @@ test("acpDigest.builder shrinks from the text it built when whole entries leave 
 	// keeps rebuilding the same three entries (86.5k bytes against 85.7k of
 	// room) and the digest is dropped.
 	const msgs = Array.from({ length: 12 }, (_, i) => user(`${i} ${"漢".repeat(9_600)}`));
-	const promptBytes = 10_000;
+	const promptBytes = ACP_MESSAGE_BUDGET_BYTES - 86_000;
 	const maxChars = acpDigest.chars(promptBytes, ACP_MESSAGE_BUDGET_BYTES)!;
 	const fitted = acpDigest.builder(promptBytes)(msgs, 0, { bound: false, maxChars, end: msgs.length }).text;
 	assert.ok(acpDigest.fits(fitted, promptBytes), `the digest fits (${Buffer.byteLength(fitted, "utf8")} bytes)`);
 	assert.ok(fitted.includes("11 漢"), "the newest message survives");
+});
+
+test("sync accepts 160,000 UTF-8 bytes of history plus prompt and refuses 160,001", () => {
+	const sync = new AcpHistorySync([user("漢".repeat(50_000), 1), ownTurn("ok", 2), user("question", 3)]);
+	const history = sync.inputFor({ prompt: "question" }).contextBlock!;
+	const prompt = "p".repeat(160_000 - Buffer.byteLength(history.text));
+	const exact = sync.inputFor({ prompt });
+	assert.equal(exact.prompt, prompt);
+	assert.equal(exact.contextBlock?.text, history.text);
+	assert.throws(() => sync.inputFor({ prompt: `${prompt}!` }), MessageBudgetError);
 });
 
 test("sync inputFor refuses owed history past the message budget, counted in UTF-8 bytes", () => {
