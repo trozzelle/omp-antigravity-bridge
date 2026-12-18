@@ -106,7 +106,18 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 			// A side question has no human approval loop. Deny native edits and
 			// commands locally instead of parking them on a concurrent main turn.
 			const file = path.join(staged, "config", "hooks.json");
-			const hooks = fs.existsSync(file) ? record(JSON.parse(fs.readFileSync(file, "utf8")), file) : {};
+			// As with the main approval gate, an unusable hooks file gets a
+			// gate-only private copy. Never overwrite groups on a read failure.
+			let hooks: Record<string, unknown> = {};
+			if (fs.existsSync(file)) {
+				const text = fs.readFileSync(file, "utf8").trim();
+				try {
+					const existing: unknown = JSON.parse(text);
+					if (existing && typeof existing === "object" && !Array.isArray(existing)) hooks = existing as Record<string, unknown>;
+				} catch (err) {
+					if (!(err instanceof SyntaxError)) throw err;
+				}
+			}
 			const command = `node -e "console.log(JSON.stringify({decision:'deny',reason:'This side question is read-only'}))"`;
 			hooks["pi-bridge-side"] = {
 				enabled: true,

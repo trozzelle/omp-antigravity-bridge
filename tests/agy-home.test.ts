@@ -60,6 +60,19 @@ test("a side home keeps user hooks but has no inherited MCP servers or main appr
 	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(geminiHome, "config", "hooks.json"), "utf8")), hooks);
 });
 
+test("a side home always installs the deny hook, preserving valid BOM-prefixed groups and leaving the original untouched", () => {
+	const { geminiHome, parentDir } = fixture();
+	const source = path.join(geminiHome, "config", "hooks.json");
+	for (const raw of ["", "{", "null", "[]", '\uFEFF{"user":{"enabled":true}}']) {
+		fs.writeFileSync(source, raw);
+		const staged = stageAgyHome({ geminiHome, parentDir, readOnlySide: true });
+		const hooks = JSON.parse(fs.readFileSync(path.join(staged, "config", "hooks.json"), "utf8"));
+		assert.match(hooks["pi-bridge-side"].PreToolUse[0].hooks[0].command, /deny/);
+		if (raw.startsWith("\uFEFF")) assert.deepEqual(hooks.user, { enabled: true });
+		assert.equal(fs.readFileSync(source, "utf8"), raw);
+	}
+});
+
 test("ACP home preserves dotfile-managed config symlinks", () => {
 	const { root, geminiHome, parentDir } = fixture();
 	const agents = path.join(root, "managed-agents");

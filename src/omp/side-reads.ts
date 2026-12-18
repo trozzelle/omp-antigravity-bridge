@@ -47,7 +47,9 @@ function readSlate(context: TranscriptContext): Set<string> | undefined {
 interface Question {
 	stream: BridgeStreamSimple;
 	trips: ToolRoundTrips;
-	signal?: AbortSignal;
+	driverSignal: AbortSignal;
+	roundSignal?: AbortSignal;
+	cancel(): void;
 	close(): Promise<void>;
 }
 
@@ -101,14 +103,22 @@ export function createSideReads(deps: SideReadDeps): SideReads {
 			catalogHasTool: name => tools().some(tool => tool.name === name),
 			roundTrips: trips, gateUnavailable: deps.gateUnavailable, log: deps.log,
 		});
+		// Reentry continues the original driver turn, including its signal.
+		// Cancel that turn, not the driver: shutdown reports an error to OMP.
+		const controller = new AbortController();
 		const question: Question = {
-			stream, trips,
+			stream, trips, driverSignal: controller.signal,
+			cancel() {
+				if (controller.signal.aborted) return;
+				route?.remove();
+				controller.abort();
+				trips.dropPending("side question ended");
+			},
 			async close() {
 				if (active.get(id) !== question) return;
 				active.delete(id);
-				question.signal?.removeEventListener("abort", question.close);
-				route?.remove();
-				trips.dropPending("side question ended");
+				question.roundSignal?.removeEventListener("abort", question.cancel);
+				question.cancel();
 				const done = driver.close("shutdown");
 				closing.add(done);
 				try {
@@ -139,10 +149,11 @@ export function createSideReads(deps: SideReadDeps): SideReads {
 			// Keep cancellation wired while OMP executes the read, then transfer
 			// it to the next round. Terminal results include pre-dispatch refusals.
 			const current = question;
-			current.signal?.removeEventListener("abort", current.close);
-			current.signal = options?.signal;
-			const stream = current.stream(model, context, options);
-			current.signal?.addEventListener("abort", current.close, { once: true });
+			current.roundSignal?.removeEventListener("abort", current.cancel);
+			current.roundSignal = options?.signal;
+			const stream = current.stream(model, context, { ...options, signal: current.driverSignal });
+			if (current.roundSignal?.aborted) current.cancel();
+			else current.roundSignal?.addEventListener("abort", current.cancel, { once: true });
 			void stream.result().then(message => {
 				if (message.stopReason !== "toolUse") void current.close();
 			}, current.close);

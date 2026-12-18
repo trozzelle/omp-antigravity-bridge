@@ -879,7 +879,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		entries,
 		store,
 		log: fileLog.log.bind(fileLog),
-		driverLog: streamDriver.log,
+		driverLog: engine === "acp" ? acpLog : streamDriver.log,
 		gateUnavailable: () => gateUnavailable,
 	});
 

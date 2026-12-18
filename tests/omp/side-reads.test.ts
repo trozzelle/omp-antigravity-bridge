@@ -63,8 +63,18 @@ it("requires a read-enabled OMP side reminder, not just a broad cached tool cata
 	expect(side.tryStream(model, ompContext({ messages: [question] }), { sessionId })).toBeUndefined();
 });
 
+it("reports a cancelled question as aborted, not a driver shutdown error", async () => {
+	const abort = new AbortController();
+	const stream = side.tryStream(model, ompContext({ messages: [reminder, question] }), { sessionId, signal: abort.signal })!;
+	await vi.waitFor(() => expect(fs.readFileSync(path.join(dir, "log"), "utf8")).toContain("session/prompt"));
+	abort.abort();
+	expect(revoked).toBe(true);
+	expect((await stream.result()).stopReason).toBe("aborted");
+});
+
 it("returns only a live side read, never a write or another topic's result, and revokes the route on cancellation", async () => {
-	const signal = new AbortController().signal;
+	const first = new AbortController();
+	const signal = first.signal;
 	const messages = [reminder, question];
 	const stream = side.tryStream(model, ompContext({ messages }), { sessionId, signal })!;
 	expect(route.listTools().map(t => t.name)).toEqual(["read", "grep", "glob"]);
@@ -83,9 +93,11 @@ it("returns only a live side read, never a write or another topic's result, and 
 	const abort = new AbortController();
 	const continuation = side.tryStream(model, answer, { sessionId, signal: abort.signal })!;
 	expect(await pending).toMatchObject({ content: [{ type: "text", text: "SIDE-ONLY" }], isError: false });
+	first.abort();
+	expect(revoked).toBe(false);
 	abort.abort();
-	await continuation.result();
 	expect(revoked).toBe(true);
+	expect((await continuation.result()).stopReason).toBe("aborted");
 	expect(store.get("sid:main@acp")?.conversationId).toBe("main-bound");
 	expect(store.get(`sid:${sessionId}@acp`)).toBeNull();
 });
