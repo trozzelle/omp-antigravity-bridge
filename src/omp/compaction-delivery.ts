@@ -92,6 +92,62 @@ export function ompSettleCompactionHandoff(latch: Set<string> | undefined, key: 
 	else latch.delete(owedKey);
 }
 
+const SNAPCOMPACT_HISTORY_MARKER = "HISTORY\n===================";
+
+/** Cap for an OMP compaction summary when post-compaction delta turns are
+ *  also present and both exceed `maxChars`. Reserves room for the newest
+ *  delta turns (up to half of `maxChars`) so an oversized archive cannot
+ *  starve recent kept history to zero. Under pi, returns `maxChars` unchanged. */
+export function ompSummaryBudget(maxChars: number, summaryLen: number, deltaLen: number, sepLen: number): number {
+	if (!isOmpHost() || maxChars <= 0 || deltaLen <= 0) return maxChars;
+	if (summaryLen + sepLen + deltaLen <= maxChars) return maxChars;
+	const deltaReserve = Math.min(deltaLen, Math.floor(maxChars / 2));
+	return Math.max(0, maxChars - sepLen - deltaReserve);
+}
+
+/** Clamp an oversized compaction summary to `maxChars`. Snapcompact archives
+ *  run oldest→newest under HISTORY, so preserve the header (including any
+ *  image-page note and the HISTORY delimiter when it fits), a head slice of
+ *  the opening context, and a larger tail slice of the newest archived turns
+ *  instead of slicing from the head alone and dropping recent history. Other
+ *  summaries read top-down and keep their head. */
+export function ompClampSummaryPart(
+	summaryPart: string,
+	maxChars: number,
+	isSnapcompact: boolean,
+	imageNote: string,
+	marker: string,
+): string {
+	if (maxChars <= 0 || summaryPart.length <= maxChars) return summaryPart;
+	if (isOmpHost() && isSnapcompact) {
+		const markerBlock = `\n${marker}\n`;
+		const keepHeadAndTail = (prefix: string, body: string): string | null => {
+			const bodyRoom = maxChars - prefix.length - markerBlock.length;
+			if (bodyRoom <= 0) return null;
+			const headRoom = Math.floor(bodyRoom / 4);
+			const tailRoom = bodyRoom - headRoom;
+			return `${prefix}${body.slice(0, headRoom)}${markerBlock}${body.slice(-tailRoom)}`;
+		};
+		const histIdx = summaryPart.indexOf(SNAPCOMPACT_HISTORY_MARKER);
+		if (histIdx >= 0) {
+			const prefixEnd = histIdx + SNAPCOMPACT_HISTORY_MARKER.length;
+			const bodyStart = summaryPart[prefixEnd] === "\n" ? prefixEnd + 1 : prefixEnd;
+			const prefix = summaryPart.slice(0, bodyStart);
+			if (prefix.length <= Math.floor(maxChars / 2)) {
+				const clamped = keepHeadAndTail(prefix, summaryPart.slice(bodyStart));
+				if (clamped !== null) return clamped;
+			}
+		}
+		const header = `[pi compaction summary]\n${imageNote}`;
+		if (summaryPart.startsWith(header)) {
+			const clamped = keepHeadAndTail(header, summaryPart.slice(header.length));
+			if (clamped !== null) return clamped;
+		}
+	}
+	const room = Math.max(0, maxChars - marker.length - 1);
+	return `${summaryPart.slice(0, room)}\n${marker}`;
+}
+
 /** Image pages of a compaction summary: only OMP's snapcompact archive
  *  carries any. Under pi, or in any other message the compaction detector
  *  matches (a question quoting the summary wording), images are the user's

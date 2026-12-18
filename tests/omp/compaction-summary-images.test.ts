@@ -753,3 +753,67 @@ describe("archive pages belong to the OMP snapcompact shape only", () => {
 		expect(compactionFingerprint(quoting)).toMatch(/^\d+:[0-9a-f]+$/);
 	});
 });
+
+describe("oversized snapcompact archive beside kept post-compaction delta", () => {
+	const bigSnapSummary = () =>
+		summaryMessage([
+			text(SNAP_PREAMBLE),
+			text(`OPENING-GOAL ${"o".repeat(50_000)} STALE-MIDDLE ${"m".repeat(25_000)}\n-------------- imaged middle below\n`),
+			...PAGES,
+			text(`-------------- imaged middle above\n${"n".repeat(70_000)} NEWEST-DEC-17`),
+		]);
+
+	it("reserves room for post-compaction delta and keeps head and tail of HISTORY", () => {
+		const messages = [
+			bigSnapSummary(),
+			ompAssistant("Found the exact smoking gun: Fix #1 and Fix #2."),
+			ompUser("implement both Fix #1 and Fix #2"),
+			ompAssistant("Reading ledger.py"),
+			ompUser("next"),
+		] as unknown as Message[];
+		const res = buildContextDigestResult(messages, 0, { bound: false, maxChars: 70_000, end: 4 });
+		expect(res.text.length).toBeLessThanOrEqual(70_000);
+		expect(res.text).toContain("implement both Fix #1 and Fix #2");
+		expect(res.text).toContain("Found the exact smoking gun: Fix #1 and Fix #2.");
+		expect(res.text).toContain("continues in 3 image(s) that accompany this message");
+		expect(res.text).toContain("HISTORY\n===================");
+		expect(res.text).toContain("[truncated]");
+		expect(res.text).toContain("OPENING-GOAL");
+		expect(res.text).toContain("NEWEST-DEC-17");
+		expect(res.text).not.toContain("STALE-MIDDLE");
+		expect(res.deliveredFrom).toBe(1);
+		expect(res.summaryImages?.map((i) => i.data)).toEqual(PAGES.map((p) => p.data));
+		expect(res.summaryDeferred).toBeUndefined();
+	});
+
+	it("caps delta reserve at half the budget when both summary and delta exceed maxChars", () => {
+		const hugeDelta = Array.from({ length: 12 }, (_, i) => ompUser(`delta-turn-${i} ${"d".repeat(7_500)}`));
+		const messages = [bigSnapSummary(), ...hugeDelta, ompUser("now")] as unknown as Message[];
+		const res = buildContextDigestResult(messages, 0, { bound: false, maxChars: 70_000, end: messages.length - 1 });
+		expect(res.text.length).toBeLessThanOrEqual(70_000);
+		expect(res.text).toContain("delta-turn-11");
+		expect(res.text).toContain("OPENING-GOAL");
+		expect(res.text).toContain("NEWEST-DEC-17");
+		expect(res.text).toContain("continues in 3 image(s) that accompany this message");
+		expect(res.summaryImages?.map((i) => i.data)).toEqual(PAGES.map((p) => p.data));
+		expect(res.deliveredFrom).toBeLessThan(messages.length - 1);
+	});
+
+	it("on ACP compaction rotation, ships kept recent turns and archive head+tail within the message budget", async () => {
+		const messages = [
+			bigSnapSummary(),
+			ompAssistant("Found the exact smoking gun: Fix #1 and Fix #2."),
+			ompUser("implement both Fix #1 and Fix #2"),
+			ompAssistant("Reading ledger.py"),
+			ompUser("Continue with the implementation."),
+		];
+		const { request } = await runTurn({ engine: "acp", rotated: true, messages });
+		expect(messageBytes(request)).toBeLessThanOrEqual(ACP_MESSAGE_BUDGET_BYTES);
+		expect(request.contextBlock?.text).toContain("implement both Fix #1 and Fix #2");
+		expect(request.contextBlock?.text).toContain("Found the exact smoking gun: Fix #1 and Fix #2.");
+		expect(request.contextBlock?.text).toContain("OPENING-GOAL");
+		expect(request.contextBlock?.text).toContain("NEWEST-DEC-17");
+		expect(request.contextBlock?.text).not.toContain("STALE-MIDDLE");
+		expect(request.images?.map((i) => i.data)).toEqual(PAGES.map((p) => p.data));
+	});
+});

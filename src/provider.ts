@@ -74,9 +74,11 @@ import { isOmpHost } from "./omp/host.js";
 import {
 	createCompactionDeliveryTracker,
 	ompCanReadStagedFiles,
+	ompClampSummaryPart,
 	ompFreshCompactionDigestCap,
 	ompPrepareSummaryImages,
 	ompSameSummary,
+	ompSummaryBudget,
 	ompSummaryIdentityContent,
 	ompStagedImageNote,
 } from "./omp/compaction-delivery.js";
@@ -690,11 +692,13 @@ export function buildContextDigestResult(
 	let summaryPart: string | null = null;
 	let summaryImages: Array<{ data: string; mimeType: string }> = [];
 	let imageNote = "";
+	let isSnapcompact = false;
 	let summaryDeferred = false;
 	if (compactionIdx >= 0) {
 		const summaryMessage = messages[compactionIdx];
 		if (!ompSameSummary(opts.seenSummaryId, compactionFingerprint(summaryMessage))) {
 			const rawSummary = blocksToText(summaryMessage.content);
+			isSnapcompact = isOmpSnapcompactSummary(rawSummary);
 			({ summaryImages, imageNote } = ompPrepareSummaryImages(summaryMessage.content, rawSummary, opts.omitSummaryImages === true));
 			summaryPart = `[pi compaction summary]\n${imageNote}${stripCompactionWrapping(rawSummary)}`;
 		}
@@ -750,9 +754,12 @@ export function buildContextDigestResult(
 	// even the newest single item exceeds the budget, keep its tail slice.
 	const SEP = "\n\n";
 	const MARKER = "[truncated]";
-	if (summaryPart && maxChars > 0 && summaryPart.length > maxChars) {
-		const room = Math.max(0, maxChars - MARKER.length - 1);
-		summaryPart = `${summaryPart.slice(0, room)}\n${MARKER}`;
+	let delta = deltaParts.join(SEP);
+	if (summaryPart && maxChars > 0) {
+		const summaryCap = ompSummaryBudget(maxChars, summaryPart.length, delta.length, SEP.length);
+		if (summaryPart.length > summaryCap) {
+			summaryPart = ompClampSummaryPart(summaryPart, summaryCap, isSnapcompact, imageNote, MARKER);
+		}
 	}
 	// Pages travel with the line that explains them. A summary clamped short of
 	// that line would send unlabeled images, so it waits for a turn with room.
@@ -761,7 +768,6 @@ export function buildContextDigestResult(
 		summaryImages = [];
 		summaryDeferred = true;
 	}
-	let delta = deltaParts.join(SEP);
 	let oldestKept = partIdx.length > 0 ? partIdx[0] : end;
 	if (maxChars > 0) {
 		const budget = Math.max(0, maxChars - (summaryPart ? summaryPart.length + SEP.length : 0));
