@@ -1582,9 +1582,12 @@ interface PendingConfig {
 	acp?: Partial<AcpConfig>;
 }
 
-/** Doctor line for direct-tools.txt: which names are live, which ignored and
- *  why (the file is a silent no-op in four ways: lean, stream-json, codemode
- *  mode, inactive names), and the apply-on-reload semantics. */
+/** OMP's /reload refreshes context but does not re-run extension factories. */
+function restartHint(): string {
+	return isOmpHost() ? "Restart OMP to apply." : "Takes effect on the next pi start (or /reload).";
+}
+
+/** Which direct-tools.txt names are live and when edits take effect. */
 function doctorDirectToolsLines(ctx: AgyCommandCtx): string[] {
 	const names = [...readDirectTools()];
 	if (names.length === 0) return [];
@@ -1608,7 +1611,7 @@ function doctorDirectToolsLines(ctx: AgyCommandCtx): string[] {
 		ignored.length > 0 ? `ignored: ${ignored.join(", ")}` : "",
 		size,
 	].filter(Boolean).join("; ");
-	return [`  direct-tools:  ${parts} (edits apply on the next conversation or /reload)`];
+	return [`  direct-tools:  ${parts} (edits apply on the next conversation or ${isOmpHost() ? "OMP restart" : "/reload"})`];
 }
 
 function settingsRows(ctx: AgyCommandCtx): string[] {
@@ -1769,10 +1772,10 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					}
 					const next = saveConfig({ engine: val });
 					if (next.engine !== "acp") {
-						ui?.notify("engine set to stream-json. Takes effect on the next pi start (or /reload).", "info");
+						ui?.notify(`engine set to stream-json. ${restartHint()}`, "info");
 						return;
 					}
-					ui?.notify("engine set to acp. Turns will use `agy acp` and the CLI's existing authentication. Takes effect on the next pi start (or /reload).", "info");
+					ui?.notify(`engine set to acp. Turns will use \`agy acp\` and the CLI's existing authentication. ${restartHint()}`, "info");
 					void ctx.checkAgySetup(cmdCtx, "acp", true);
 				} else if (!val && mode === "tui" && ui) {
 					// Same modal as the first-run wizard: switching engines deserves
@@ -2154,8 +2157,8 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					const next = saveConfig({ bridgeTools: val });
 					ui?.notify(
 						ctx.getMcpPort() === null
-							? `bridge ${next.bridgeTools}. The bridge server is not running; /reload to apply.`
-							: `bridge ${next.bridgeTools}. The active catalog and call guard update now; ACP may keep cached tool schemas until a session reloads or an agy process restarts (/reload applies it).`,
+							? `bridge ${next.bridgeTools}. The bridge server is not running. ${restartHint()}`
+							: `bridge ${next.bridgeTools}. The active catalog and call guard update now. ${isOmpHost() ? "Restart OMP to refresh cached ACP tool schemas." : "ACP may keep cached tool schemas until a session reloads or an agy process restarts (/reload applies it)."}`,
 						"info",
 					);
 					if (val === "codemode" && !pi.getActiveTools().includes("codemode")) {
@@ -2203,9 +2206,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				if (val === "on" || val === "off") {
 					const next = saveConfig({ askTool: val === "on" });
 					ui?.notify(
-						next.askTool
-							? "AskAntigravity tool on. Registered on the next pi start (or /reload)."
-							: "AskAntigravity tool off. It is removed from the model's tool list on the next pi start (or /reload). Provider and models stay.",
+						`AskAntigravity tool ${next.askTool ? "on." : "off. Provider and models stay."} ${restartHint()}`,
 						"info",
 					);
 				} else {
@@ -2217,9 +2218,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				if (val === "on" || val === "off") {
 					const next = saveConfig({ webTools: val === "on" });
 					ui?.notify(
-						next.webTools
-							? "Web tools on: agy_web_search and agy_read_url register on the next pi start (or /reload). Each call spends Antigravity quota."
-							: "Web tools off: agy_web_search and agy_read_url will not register on the next pi start (or /reload).",
+						`Web tools (agy_web_search and agy_read_url) ${next.webTools ? "on. Each call spends Antigravity quota." : "off."} ${restartHint()}`,
 						"info",
 					);
 				} else {
@@ -2329,7 +2328,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "ask",
 			label: "AskAntigravity tool",
 			description:
-				"Register the AskAntigravity one-shot delegation tool. off removes it from the model's tool list (provider and models stay, even with the separate pi-ask-antigravity package installed). Takes effect on the next pi start (or /reload).",
+				`Register the AskAntigravity one-shot delegation tool. off removes it from the model's tool list (provider and models stay, even with the separate pi-ask-antigravity package installed). ${restartHint()}`,
 			currentValue: config.askTool ? "on" : "off",
 			values: ["on", "off"],
 		},
@@ -2337,7 +2336,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "web",
 			label: "Web tools",
 			description:
-				"Register agy_web_search + agy_read_url as Pi tools for ANY provider. Default off: Antigravity sessions already have native web tools, and each call spends Antigravity quota. Takes effect on the next pi start (or /reload).",
+				`Register agy_web_search + agy_read_url as Pi tools for ANY provider. Default off: Antigravity sessions already have native web tools, and each call spends Antigravity quota. ${restartHint()}`,
 			currentValue: config.webTools ? "on" : "off",
 			values: ["on", "off"],
 		},
@@ -2493,7 +2492,8 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 		]
 			.filter(Boolean)
 			.join(", ");
-		ui.notify(`Saved: ${changed}`, "info");
+		const restart = isOmpHost() && (pending.askTool !== undefined || pending.webTools !== undefined);
+		ui.notify(`Saved: ${changed}${restart ? `. ${restartHint()}` : ""}`, "info");
 	} catch (err) {
 		ui.notify(
 			`Failed to save config: ${err instanceof Error ? err.message : String(err)}`,

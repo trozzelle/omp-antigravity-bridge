@@ -11,6 +11,7 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { ChoiceOption, DialogContext, DialogRow } from "./omp/dialog-types.js";
 import { hostDialogChoice } from "./omp/pickers.js";
+import { isOmpHost } from "./omp/host.js";
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_ENGINE, type Engine } from "./config.js";
@@ -66,7 +67,7 @@ export function toEngine(value: string): Engine {
 export function savedEngineMessage(engine: Engine): string {
 	return engine === "acp"
 		? "Engine saved: acp. Turns will use `agy acp` and your existing CLI authentication. Restart applies the engine."
-		: "Engine saved: stream-json. Restart pi to apply.";
+		: `Engine saved: stream-json. Restart ${isOmpHost() ? "OMP" : "pi"} to apply.`;
 }
 
 /** /agy settings row that opens the engine picker. Deliberately value-less:

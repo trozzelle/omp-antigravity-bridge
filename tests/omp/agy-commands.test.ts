@@ -209,6 +209,16 @@ describe("/agy settings on OMP 19.2", () => {
 		expect(labels.some((label) => /lean/i.test(label))).toBe(false);
 	});
 
+	it("points to an OMP restart for changes that /reload cannot apply", async () => {
+		const agy = await loadAgyCommand();
+		for (const command of ["engine stream-json", "ask off", "web on", "bridge all"]) {
+			const notes: Array<{ message: string; level: string }> = [];
+			await agy(command, commandCtx(notes, true));
+			expect(notes[0]?.message).toMatch(/restart OMP/i);
+			expect(notes[0]?.message).not.toContain("/reload");
+		}
+	});
+
 	it("supports /agy inactivity <1-1440|off> subcommand", async () => {
 		const notes: Array<{ message: string; level: string }> = [];
 		const agy = await loadAgyCommand();

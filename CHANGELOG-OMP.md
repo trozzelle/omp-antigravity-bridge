@@ -5,6 +5,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 ## Unreleased
 
 - omp: verify that stream-json actually discovers the requested private MCP home instead of trusting `--version`, which can ignore unknown flags (isolation) [upstreamable]
+- omp: `/agy` points to an OMP restart for extension changes that `/reload` cannot apply (settings)
 
 ## v1.23.6-omp.1 - 2026-12-18
 
