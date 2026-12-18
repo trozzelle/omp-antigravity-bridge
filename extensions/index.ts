@@ -345,12 +345,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		fileLog.log("stream-home-skipped", { reason: "AGY_AGENTS_ROOT override" }, "info");
 	} else if (engine === "stream-json") {
 		const version = streamHomeProbe?.version ?? "unknown";
-		const why =
-			streamHomeProbe?.detail === "timeout"
-				? `the agy --gemini_dir probe timed out (agy ${version})`
-				: streamHomeProbe?.detail === "spawn-failure"
-					? `the agy --gemini_dir probe failed to run (agy ${version})`
-					: `agy ${version} refused --gemini_dir`;
+		const why = {
+			timeout: `the agy --gemini_dir probe timed out (agy ${version})`,
+			"spawn-failure": `the agy --gemini_dir probe failed to run (agy ${version})`,
+			ignored: "agy did not list the isolated home's MCP entry",
+			refused: `agy ${version} refused --gemini_dir`,
+		}[streamHomeProbe?.detail ?? "refused"];
 		streamHome.fallbackReason = why;
 		fileLog.log("gemini-dir-refused", { version, detail: streamHomeProbe?.detail ?? "refused" }, "warn");
 	}

@@ -69,8 +69,7 @@ describe.skipIf(process.platform === "win32")("one-shot agy spawns detach into t
 	test("probeGeminiDirFlag (--gemini_dir capability probe)", async () => {
 		const out = path.join(tmpDir(), "probe-report.json");
 		const probe = await probeGeminiDirFlag(FIXTURE, { tmpRoot: tmpDir(), env: { TTY_PROBE_OUT: out } });
-		// The fixture exits 0, so the flag must read as supported through the
-		// same parse path a real agy takes.
+		// The fixture lists only the probe home's MCP server.
 		expect(probe.supported).toBe(true);
 		const report = parseReport(`TTYPROBE ${readFileSync(out, "utf8")}`);
 		expect(report.pgid).toBe(report.pid);

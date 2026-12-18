@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: verify that stream-json actually discovers the requested private MCP home instead of trusting `--version`, which can ignore unknown flags (isolation) [upstreamable]
 
 ## v1.23.6-omp.1 - 2026-12-18
 

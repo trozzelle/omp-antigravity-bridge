@@ -1,7 +1,6 @@
 // Fake stream-json agy for the OMP session tests (tests/omp/stream-sessions.test.ts).
 //
-// `--version` (also the `--gemini_dir <dir> --version` capability probe) prints
-// a version; any other non-stream invocation (`models`) fails, so the extension
+// `--version` and private `mcp list` support startup probes. `models` fails, so the extension
 // takes its fallback catalog. A stream-json run serves every stdin turn on one
 // process, like the real CLI: the reply is `<last prompt line> from <pid>`, and a
 // prompt containing HOLD never settles. Each spawn (with its argv) and each
@@ -18,6 +17,11 @@ function log(event, data = {}) {
 
 if (argv.includes("--version")) {
 	process.stdout.write("1.5.14\n");
+	process.exit(0);
+}
+if (argv[0] === "--gemini_dir" && argv[2] === "mcp" && argv[3] === "list") {
+	const config = JSON.parse(fs.readFileSync(`${argv[1]}/config/mcp_config.json`, "utf8"));
+	console.log(Object.keys(config.mcpServers).join("\n"));
 	process.exit(0);
 }
 if (!argv.includes("--input-format")) process.exit(1);
