@@ -870,7 +870,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// Same condition listTools uses to offer activate_skill.
 		skillsToolOffered: () => bridgeSkillCount > 0 && loadConfig().bridgeTools !== "none",
 	});
-	const oneshots = createOmpOneshots(engine, streamHome.isolated, {
+	const oneshots = createOmpOneshots(streamHome.isolated, streamSimple, {
+		engine, bin: binary, leanAgent,
+		attachSideReads: surface => realmSession?.attachSideReads(surface),
+		// Side reads run in OMP's own slate on both engines. Apply the same
+		// active, hidden and mode filters as direct ACP builtins.
+		tools: () => bridgedPiTools(pi.getAllTools(), pi.getActiveTools(), loadConfig().bridgeTools, hiddenBridgeTools, "acp"),
 		entries,
 		store,
 		log: fileLog.log.bind(fileLog),

@@ -25,6 +25,8 @@ export interface DriverProfile {
 }
 
 export interface DriverTurnRequest extends DriverProfile {
+	/** A private OMP side home has its own deny hook, never the main gate. */
+	readOnlySide?: boolean;
 	/** Existing conversation/session to resume. Stream-json: agy conversation id via
 	 *  `--conversation`. ACP: sessionId via `session/load` (falls back to
 	 *  `session/new` when the server no longer knows it). */

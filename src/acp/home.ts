@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { GATED_AGY_TOOLS } from "../approval-hook.js";
 import { bridgeDir } from "../config.js";
 import { isPidAlive } from "../mcp-server.js";
 import { bridgeServerEntry, bridgeServerName, readGlobalMcpConfig } from "../mcp-registration.js";
@@ -22,6 +23,8 @@ export function agyHomeStagingDir(): string {
 }
 
 export interface StageAgyHomeOptions {
+	/** OMP /btw: no inherited servers or approval routing into the main turn. */
+	readOnlySide?: boolean;
 	geminiHome?: string;
 	parentDir?: string;
 	/** Dir-name prefix: "acp-home" (ACP engine, default) or "agy-home"
@@ -57,7 +60,7 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 		}
 	}
 	const servers = record(config.mcpServers ?? {}, `${globalMcpPath} mcpServers`);
-	const filtered: Record<string, unknown> = Object.fromEntries(
+	const filtered: Record<string, unknown> = opts.readOnlySide ? {} : Object.fromEntries(
 		Object.entries(servers).filter(([name, entry]) => {
 			if (/^pi-bridge(?:-\d+)?$/.test(name)) return false;
 			// Strict: a non-true spelling may still read as enabled to agy, and a
@@ -98,6 +101,18 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 				if (stat.isDirectory()) linkDirectory(source, target);
 				else if (stat.isFile()) fs.copyFileSync(source, target);
 			}
+		}
+		if (opts.readOnlySide) {
+			// A side question has no human approval loop. Deny native edits and
+			// commands locally instead of parking them on a concurrent main turn.
+			const file = path.join(staged, "config", "hooks.json");
+			const hooks = fs.existsSync(file) ? record(JSON.parse(fs.readFileSync(file, "utf8")), file) : {};
+			const command = `node -e "console.log(JSON.stringify({decision:'deny',reason:'This side question is read-only'}))"`;
+			hooks["pi-bridge-side"] = {
+				enabled: true,
+				PreToolUse: [{ matcher: `${GATED_AGY_TOOLS}|execute|run_workflow`, hooks: [{ type: "command", command }] }],
+			};
+			fs.writeFileSync(file, JSON.stringify(hooks), { mode: 0o600 });
 		}
 		return staged;
 	} catch (err) {

@@ -44,6 +44,22 @@ test("ACP home preserves shared state but filters every bridge registration from
 	assert.equal(fs.readFileSync(path.join(geminiHome, "antigravity-cli", "settings.json"), "utf8"), '{"queuedMessages":"send-immediately"}\n');
 });
 
+test("a side home keeps user hooks but has no inherited MCP servers or main approval route", () => {
+	const { geminiHome, parentDir } = fixture();
+	const hooks = { user: { enabled: true } };
+	fs.writeFileSync(path.join(geminiHome, "config", "hooks.json"), JSON.stringify(hooks));
+	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), JSON.stringify({ mcpServers: { foreign: { command: "echo" } } }));
+	const staged = stageAgyHome({ geminiHome, parentDir, readOnlySide: true });
+	const config = JSON.parse(fs.readFileSync(path.join(staged, "config", "mcp_config.json"), "utf8"));
+	assert.deepEqual(config.mcpServers, {});
+	const local = JSON.parse(fs.readFileSync(path.join(staged, "config", "hooks.json"), "utf8"));
+	assert.deepEqual(local.user, hooks.user);
+	const rule = local["pi-bridge-side"].PreToolUse[0];
+	for (const name of ["write_file", "edit_file", "run_command"]) assert.match(name, new RegExp(rule.matcher));
+	assert.match(rule.hooks[0].command, /deny/);
+	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(geminiHome, "config", "hooks.json"), "utf8")), hooks);
+});
+
 test("ACP home preserves dotfile-managed config symlinks", () => {
 	const { root, geminiHome, parentDir } = fixture();
 	const agents = path.join(root, "managed-agents");
