@@ -15,6 +15,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { ACP_MESSAGE_BUDGET_BYTES, acpMessageBytes } from "./message-budget.js";
 import {
 	HISTORY_URI,
+	OutboundFrameBudgetError,
 	packPromptFrame,
 	toFrameImages,
 	type FrameImage,
@@ -23,7 +24,11 @@ import {
 
 /** Thrown by inputFor when the turn would exceed the ACP message budget; the
  *  provider falls back to the digest flow without string matching. */
-export class MessageBudgetError extends Error {}
+export class MessageBudgetError extends OutboundFrameBudgetError {
+	constructor(bytes: number) {
+		super(`prompt is too long: history-sync input exceeds the ACP message budget (${bytes} of ${ACP_MESSAGE_BUDGET_BYTES} bytes); compact the session or enable digest`);
+	}
+}
 
 export interface AcpHistorySyncOptions extends SyncOptions {
 	/** False when the engine has no file-reading tool: an oversized frame then
@@ -162,7 +167,7 @@ export class AcpHistorySync {
 		if (baseContext) {
 			const textBytes = acpMessageBytes(request.prompt, baseContext.text);
 			if (textBytes > ACP_MESSAGE_BUDGET_BYTES) {
-				throw new MessageBudgetError(`history-sync input exceeds the ACP message budget (${textBytes} of ${ACP_MESSAGE_BUDGET_BYTES} bytes)`);
+				throw new MessageBudgetError(textBytes);
 			}
 		}
 		const packed = packPromptFrame(
@@ -175,7 +180,7 @@ export class AcpHistorySync {
 		if (packed.contextBlock) {
 			const textBytes = acpMessageBytes(packed.prompt, packed.contextBlock.text);
 			if (textBytes > ACP_MESSAGE_BUDGET_BYTES) {
-				throw new MessageBudgetError(`history-sync input exceeds the ACP message budget (${textBytes} of ${ACP_MESSAGE_BUDGET_BYTES} bytes)`);
+				throw new MessageBudgetError(textBytes);
 			}
 		}
 		return {

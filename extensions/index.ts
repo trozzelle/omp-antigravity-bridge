@@ -52,7 +52,12 @@ import {
 } from "../src/provider.js";
 import { handoffToast } from "../src/handoff-toast.js";
 import { hasAntigravityAuthMetadata } from "../src/auth-state.js";
-import { preemptParkedTurnForCompaction } from "../src/compaction-preempt.js";
+import {
+	FAIL_REASON_AGENT_END,
+	isRoutinePreemptError,
+	preemptParkedTurnForCompaction,
+	preemptParkedTurnOnAgentEnd,
+} from "../src/compaction-preempt.js";
 import { PollRunFolder, foldPollEvent } from "../src/poll-fold.js";
 import {
 	createShadowTool,
@@ -475,9 +480,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				d,
 				level ?? (s === "round-trip-fail" ? "warn" : "debug"),
 			),
-		// Delegation tools hold the sync window 120s (issue #6); config adds
-		// extra long-running names, re-read per call so edits apply live.
-		{ escalateAfterMs: (name) => defaultEscalateAfterMs(name, loadConfig().escalateLongTools) },
+		// Delegation tools hold the sync window for `escalateLongToolsMs`
+		// (default 120s, issue #6); config adds extra long-running names,
+		// re-read per call so edits apply live.
+		{
+			escalateAfterMs: (name) => {
+				const cfg = loadConfig();
+				return defaultEscalateAfterMs(name, cfg.escalateLongTools, cfg.escalateLongToolsMs);
+			},
+			escalatedTimeoutMs: () => loadConfig().escalatedTimeoutMs,
+		},
 	);
 	const replay = new WrapperReplay();
 	// Subagent roster: folded from every driver activity (both engines) via
@@ -564,7 +576,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// Error text can embed the child's stderr tail; cap it in line with
 			// the ACP driver's 200-char stderr slices.
 			{ status: outcome.status, error: outcome.error?.slice(0, 500), aborted: outcome.aborted },
-			outcome.status === "OK" ? "info" : "warn",
+			outcome.status === "OK" || isRoutinePreemptError(outcome.error) ? "info" : "warn",
 		);
 		roundTrips.failAll(FAIL_REASON_TURN_END);
 		// Closes a poll run that no display event flushed.
@@ -579,6 +591,15 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	};
 	streamDriver.onTurnEnd = onTurnEnd;
 	acpDriver.onTurnEnd = onTurnEnd;
+	// If Pi's agent loop exits while agy is still parked on a Pi tool (e.g.
+	// `terminate: true` ended the turn without a follow-up streamSimple()),
+	// drop the pending park without tombstones and close the agy turn so it
+	// does not escalate into zombie bridge_poll_result loops.
+	pi.on("agent_end", () => {
+		void preemptParkedTurnOnAgentEnd(activeDriver(), roundTrips, {
+			log: (msg, data, level) => fileLog.log(msg, data, level ?? "info"),
+		});
+	});
 	// Pi's normal footer receives the incremental usage above. Mark the
 	// numbers as estimates in the status area too; ACP currently drops the
 	// SDK's exact usage metadata before it reaches the client.
@@ -1145,7 +1166,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const detail = (d as { msg?: string } | undefined)?.msg ?? "";
 			const routineAbort =
 				s === "call-tool-fail" &&
-				(detail.includes(FAIL_REASON_TURN_END) || detail.includes(FAIL_REASON_SHUTDOWN));
+				(detail.includes(FAIL_REASON_TURN_END) ||
+					detail.includes(FAIL_REASON_SHUTDOWN) ||
+					detail.includes(FAIL_REASON_AGENT_END));
 			const level = !failures.has(s)
 				? s === "call-tool" || s === "call-tool-ok"
 					? "info"
@@ -1219,7 +1242,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					required: ["callId"],
 				},
 			});
-			if (extras.size > 0 && mode !== "codemode") {
+			if (extras.size > 0) {
 				// agy acp silently drops large tool declarations over its per-model
 				// byte budget (fc95fd3), so the FULL tools/list size is the number a
 				// user needs when an extra or a default goes missing. Measured here,
@@ -1242,7 +1265,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			if (name === POLL_TOOL_NAME) {
 				const wanted = typeof args.callId === "string" ? args.callId : "";
 				mcpLog("poll-tool", { callId: wanted });
-				return answerPoll(roundTrips, wanted, signal, mcpLog);
+				return answerPoll(roundTrips, wanted, signal, mcpLog, { handoffAfter: loadConfig().pollHandoffAfter });
 			}
 			if (name === TOOL_INFO_TOOL_NAME) {
 				// Same split as tools/list, so the pair listing can never
@@ -1266,7 +1289,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					// deadline with a poll handle; pi keeps executing meanwhile.
 					if (!("escalated" in r)) return r;
 					mcpLog("call-tool-escalated", { name: targetName, callId: r.callId });
-					return formatEscalatedAck(r);
+					return formatEscalatedAck(r, { immediateHandoff: loadConfig().pollHandoffAfter === 0 });
 				});
 			};
 			if (name === CALL_TOOL_NAME) {
@@ -1560,18 +1583,18 @@ function doctorDirectToolsLines(ctx: AgyCommandCtx): string[] {
 	if (names.length === 0) return [];
 	if (ctx.engine !== "acp") return [`  direct-tools:  ${names.length} name(s) in ${DIRECT_TOOLS_FILE} inactive on stream-json (ACP-only)`];
 	if (ctx.leanAgent) return [`  direct-tools:  ${names.length} name(s) in ${DIRECT_TOOLS_FILE} inactive under lean agent`];
-	if (loadConfig().bridgeTools === "codemode") return [`  direct-tools:  ${names.length} name(s) in ${DIRECT_TOOLS_FILE} inactive in codemode mode (the catalog is codemode-only)`];
+	const mode = loadConfig().bridgeTools;
 	const authorized = ctx.bridgeTools();
 	const live: string[] = [];
 	const ignored: string[] = [];
 	for (const name of names) {
-		if (name === "codemode") ignored.push("codemode (stays proxied, issue #57)");
+		if (name === "codemode" && mode !== "codemode") ignored.push("codemode (stays proxied, issue #57)");
 		else if (authorized.some((tool) => tool.name === name)) live.push(name);
 		else ignored.push(`${name} (not active in pi)`);
 	}
 	// The one number a user needs when agy silently drops a declaration over
 	// its per-model byte budget (fc95fd3): the full direct-catalog size.
-	const { directDefs } = bridgeCatalogSplit(authorized, { mode: loadConfig().bridgeTools, lean: ctx.leanAgent, extras: resolveDirectToolExtras(ctx.engine, ctx.leanAgent) });
+	const { directDefs } = bridgeCatalogSplit(authorized, { mode, lean: ctx.leanAgent, extras: resolveDirectToolExtras(ctx.engine, ctx.leanAgent) });
 	const size = `direct declarations ${Buffer.byteLength(JSON.stringify(directDefs))} bytes`;
 	const parts = [
 		live.length > 0 ? `live: ${live.join(", ")}` : "no live names",

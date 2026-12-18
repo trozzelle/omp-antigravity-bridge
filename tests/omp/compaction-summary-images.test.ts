@@ -402,8 +402,7 @@ describe("pages the turn cannot read", () => {
 
 describe("the whole message fits the ACP budget when pages move to disk", () => {
 	const bigPages = (n: number) => Array.from({ length: n }, (_, i) => ({ type: "image", data: page(i + 1, 1_200_000), mimeType: "image/png" }));
-	const longArchive = (n = 2) =>
-		summaryMessage([text(SNAP_PREAMBLE), text(`¶user:HEAD-MARKER ${"h".repeat(60_000)}\n-------------- imaged middle below\n`), ...bigPages(n), text(`-------------- imaged middle above\n${"t".repeat(60_000)} TAIL-MARKER`)]);
+	const longArchive = (n = 2) => archiveOf(bigPages(n), ACP_MESSAGE_BUDGET_BYTES / 2, false);
 
 	it("counts the list of moved pages against the budget on a fresh conversation", async () => {
 		const { request } = await runTurn({ messages: [longArchive(), ompAssistant("Resumed."), ompUser("What did we archive?")] });
@@ -551,7 +550,7 @@ const missingDir = () => "/dev/null/s";
 describe("the ACP message counts every note the frame appends", () => {
 	it("a user attachment that moves to disk takes its path note out of the digest's room", async () => {
 		// Over the 3 MiB frame: the attachment is staged and named in the prompt.
-		const messages = [archiveOf(pagesOf([64]), 60_000), ompAssistant("Resumed."), userWith("What did we archive?", pagesOf([2_450_000]))];
+		const messages = [archiveOf(pagesOf([64]), ACP_MESSAGE_BUDGET_BYTES / 2), ompAssistant("Resumed."), userWith("What did we archive?", pagesOf([2_450_000]))];
 		const { request } = await runTurn({ messages });
 		expect(request.prompt).toContain("The user attached 1 image(s)");
 		expect(request.contextBlock?.text).toContain("HEAD-MARKER");
@@ -559,7 +558,7 @@ describe("the ACP message counts every note the frame appends", () => {
 	});
 
 	it("an oversized page that cannot be staged takes the omission notices out of the digest's room", async () => {
-		const messages = [archiveOf(pagesOf([3_300_000]), 60_000), ompAssistant("Resumed."), ompUser("What did we archive?")];
+		const messages = [archiveOf(pagesOf([3_300_000]), ACP_MESSAGE_BUDGET_BYTES / 2), ompAssistant("Resumed."), ompUser("What did we archive?")];
 		const { request } = await runTurn({ messages, stageTmp: missingDir() });
 		expect(request.prompt).toContain("omitted");
 		expect(request.contextBlock?.text).toContain("HEAD-MARKER");
@@ -695,12 +694,12 @@ describe("staged pages need a reader", () => {
 });
 
 describe("a summary owed after the compaction rotation, with ordinary digests off", () => {
-	const tailMessages = (...rest: unknown[]) => [snapSummary(), ompAssistant("Resumed."), ompUser(userBytes(95_600)), ompAssistant("Reply one."), ...rest];
+	const tailMessages = (...rest: unknown[]) => [snapSummary(), ompAssistant("Resumed."), ompUser(userBytes(ACP_MESSAGE_BUDGET_BYTES - 400)), ompAssistant("Reply one."), ...rest];
 
 	it("ACP: a question that fills the message defers the summary to the next turn on the new binding", async () => {
 		setEnv("AGY_DIGEST", "off");
 		const s = session({ rotated: true });
-		const first = await s.turn([snapSummary(), ompAssistant("Resumed."), ompUser(userBytes(95_600))]);
+		const first = await s.turn([snapSummary(), ompAssistant("Resumed."), ompUser(userBytes(ACP_MESSAGE_BUDGET_BYTES - 400))]);
 		expect(first.contextBlock?.text ?? "").not.toContain("HEAD-MARKER");
 		expect(first.images).toBeUndefined();
 		const second = await s.turn(tailMessages(ompUser("short")));
@@ -729,8 +728,8 @@ describe("an owed summary delivered by a turn that parks", () => {
 	it("is recorded at the park, so the next turn does not send it again", async () => {
 		setEnv("AGY_DIGEST", "off");
 		const s = session({ rotated: true, parkTurns: [2] });
-		const messages = (...rest: unknown[]) => [snapSummary(), ompAssistant("Resumed."), ompUser(userBytes(95_600)), ompAssistant("Reply one."), ...rest];
-		await s.turn([snapSummary(), ompAssistant("Resumed."), ompUser(userBytes(95_600))]);
+		const messages = (...rest: unknown[]) => [snapSummary(), ompAssistant("Resumed."), ompUser(userBytes(ACP_MESSAGE_BUDGET_BYTES - 400)), ompAssistant("Reply one."), ...rest];
+		await s.turn([snapSummary(), ompAssistant("Resumed."), ompUser(userBytes(ACP_MESSAGE_BUDGET_BYTES - 400))]);
 		// The second turn ships the owed summary, then parks on a bridge call.
 		const second = await s.turn(messages(ompUser("short")));
 		expect(second.contextBlock?.text).toContain("HEAD-MARKER");

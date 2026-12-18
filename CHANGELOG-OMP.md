@@ -4,7 +4,9 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: ACP now fits up to 160,000 UTF-8 bytes of prompt and context together, up from 96,000. This gives handoffs, compaction summaries and sync history more room without changing the normal digest cap or the 3 MiB frame limit (context)
+- omp: `task` uses the configurable delegation wait, and ACP keeps its pending-tool stall protection during native notification waits (tools)
+- omp: the ACP message-cut probe now measures the combined UTF-8 size of the reference and question, supports mixed and multibyte text, and reports a miss when the reply quotes the marker without answering the question (diagnostics)
 
 ## v1.23.4-omp.1 - 2026-12-16
 

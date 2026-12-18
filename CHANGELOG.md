@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+## [1.23.6] - 2026-12-17
+
+### Fixed
+
+- Text-only `sync` history rebuilds and `onSessionLoadFailed` swaps over the 3 MiB outbound frame budget now fall back to `digest` (when `digest` is enabled) and latch `sync.digestFallback` permanently for the session instead of deadlocking without triggering auto-compaction, and `OutboundFrameBudgetError` prefixes `prompt is too long:` so non-sync overflows trigger `pi-ai`'s `isContextOverflow()` (issue #66, reported by @atztao). [src/provider.ts](src/provider.ts), [src/acp/frame-pack.ts](src/acp/frame-pack.ts), [tests/provider-sync.test.ts](tests/provider-sync.test.ts).
+- Routine `preemptParkedTurnOnAgentEnd()` teardowns no longer emit spurious `"warn"` logs (`round-trip-fail`, `call-tool-fail`, `turn-end`): non-tombstoned `dropPending` failures and `FAIL_REASON_AGENT_END` tool aborts log at `"debug"`, and `onTurnEnd` logs deliberate `agent-end` / `compaction` recycles at `"info"` via `isRoutinePreemptError()` (issue #66, reported by @atztao). [src/provider.ts](src/provider.ts), [src/compaction-preempt.ts](src/compaction-preempt.ts), [extensions/index.ts](extensions/index.ts), [tests/compaction-preempt.test.ts](tests/compaction-preempt.test.ts).
+- Real-filesystem-path guidance (`Your native file tools such as view_file only read brain artifacts...`) now lives in `ACP_TOOL_NOTE` instead of `TOOL_PRIORITY_NOTE`, so it only ships when ACP runs with `bridgeTools: "all"` and active builtins rather than advertising unbridged tools under `bridgeTools: "none"`, `stream-json`, or narrowed toolsets (issue #65, reported by @choisunwoo715-alt). [src/provider.ts](src/provider.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts).
+
+## [1.23.5] - 2026-12-16
+
+### Added
+
+- Configurable escalation and poll-handoff settings (`pollHandoffAfter`, `escalateLongToolsMs`, `escalatedTimeoutMs`, with `AGY_POLL_HANDOFF_AFTER`, `AGY_ESCALATE_LONG_TOOLS_MS`, and `AGY_ESCALATED_TIMEOUT_MS` env overrides) so long-horizon workflows can tune the synchronous window, escalated TTL, or immediate turn-end handoff (`pollHandoffAfter: 0`) (issue #63). [src/config.ts](src/config.ts), [src/provider.ts](src/provider.ts), [extensions/index.ts](extensions/index.ts), [README.md](README.md), [tests/acp-config.test.ts](tests/acp-config.test.ts).
+
+### Fixed
+
+- Native `run_command` background waits with `NotificationTimeoutSeconds` no longer trip the inactivity stall guard (`ACP stalled for Nm with no output` / `agy stalled for Nm with no output`) on either engine while waiting for the wakeup notification (issue #64, reported by @kevinsleegerslameco). [src/driver-types.ts](src/driver-types.ts), [src/acp/driver.ts](src/acp/driver.ts), [src/driver.ts](src/driver.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts), [tests/driver.test.ts](tests/driver.test.ts).
+- Pi tools returning `terminate: true` (such as `goal_wait` / `goal_complete` / `goal_blocked`) no longer leave `agy` parked until escalation and polling loops: `pi.on("agent_end", ...)` now drops pending round-trips (including escalated ones) without recording `#dead` tombstones (`ToolRoundTrips.dropPending`) and closes any parked `agy` turn (`preemptParkedTurnOnAgentEnd`), preventing zombie `bridge_poll_result` loops and spurious `"Late tool delivery"` messages on wake-up (issue #63). [src/provider.ts](src/provider.ts), [src/compaction-preempt.ts](src/compaction-preempt.ts), [extensions/index.ts](extensions/index.ts), [tests/compaction-preempt.test.ts](tests/compaction-preempt.test.ts).
+
+### Changed
+
+- `codemodeCatalog()` now promotes `exposure: "model-only"` tools (e.g. `tool_search` and extension `model-only` tools) and `direct-tools.txt` extras into `directDefs` (with `_meta: { "antigravity/alwaysLoad": true }`) and omits `exposure: "codemode"` / `"deferred"` tools from `proxied` in `codemode` mode, matching Pi 1.10's tool exposure contract. [src/bridge-catalog.ts](src/bridge-catalog.ts), [src/provider.ts](src/provider.ts), [extensions/index.ts](extensions/index.ts), [README.md](README.md), [tests/bridge-catalog.test.ts](tests/bridge-catalog.test.ts).
+
 ## [1.23.4] - 2026-12-15
 
 ### Fixed

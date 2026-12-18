@@ -27,15 +27,17 @@ import { JsonRpcTimeoutError } from "./jsonrpc.js";
 import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.js";
 import { redactText } from "../redact.js";
 import { estimateTokens, synthesizeUsage } from "./usage-estimate.js";
-import type {
-	AgyUsage,
-	DriverActivity,
-	DriverSnapshot,
-	DriverState,
-	DriverTurnRequest,
-	TurnDriver,
-	TurnHandle,
-	TurnOutcome,
+import {
+	effectiveIdleTimeoutMs,
+	notificationStretchUntilMs,
+	type AgyUsage,
+	type DriverActivity,
+	type DriverSnapshot,
+	type DriverState,
+	type DriverTurnRequest,
+	type TurnDriver,
+	type TurnHandle,
+	type TurnOutcome,
 } from "../driver-types.js";
 
 const LIFECYCLE_LIMIT = 24;
@@ -183,10 +185,10 @@ interface ActiveTurn {
 	overallRemainingMs: number | null;
 	overallTimer?: ReturnType<typeof setTimeout>;
 	idleTimer?: ReturnType<typeof setTimeout>;
-	/** True when idleTimer was armed with a delay shorter than idleMs (e.g. a
-	 *  final deferral slice); activity must re-arm the full idleMs instead of
-	 *  calling Timeout.refresh(), which retains the shortened delay. */
-	idleShortened: boolean;
+	/** A notification wait stretches the idle window to an absolute deadline. */
+	idleStretchUntilMs?: number;
+	/** refresh() would repeat a shortened deferral or an extended wait. */
+	idleAdjusted: boolean;
 	/** Wall-clock instant of the last session/update frame (or turn start). */
 	lastActivityMs: number;
 	/** toolCallId → tool name + args + optional native diff (diff rides on
@@ -637,7 +639,7 @@ export class AcpDriver implements TurnDriver {
 		if (sessionId !== null && sessionId !== turn.sessionId) return;
 		turn.lastActivityMs = this.#nowMs();
 		if (turn.idleTimer) {
-			if (turn.idleShortened) this.#armIdle(turn);
+			if (turn.idleAdjusted) this.#armIdle(turn);
 			else turn.idleTimer.refresh();
 		}
 		const mapped = mapUpdate(update);
@@ -687,6 +689,13 @@ export class AcpDriver implements TurnDriver {
 				}
 				const entry = { name: mapped.name, args: mapped.args, diff: mapped.diff, mcpServer: mapped.mcpServer };
 				turn.toolCalls.set(mapped.toolCallId, entry);
+				if (!mapped.mcpServer) {
+					const stretchUntil = notificationStretchUntilMs(mapped.args, turn.lastActivityMs);
+					if (stretchUntil !== undefined) {
+						turn.idleStretchUntilMs = Math.max(turn.idleStretchUntilMs ?? 0, stretchUntil);
+						this.#armIdle(turn);
+					}
+				}
 				this.#emit(turn, { type: "tool_start", name: mapped.name, args: mapped.args, mcpServer: mapped.mcpServer, toolCallId: mapped.toolCallId });
 				return;
 			}
@@ -902,7 +911,7 @@ export class AcpDriver implements TurnDriver {
 			parks: 0,
 			overallDeadline: null,
 			overallRemainingMs: null,
-			idleShortened: false,
+			idleAdjusted: false,
 			lastActivityMs: Date.now(),
 			toolCalls: new Map(),
 			asyncWork: new Set(),
@@ -986,14 +995,15 @@ export class AcpDriver implements TurnDriver {
 	#armIdle(turn: ActiveTurn, delayMs?: number): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
 		turn.idleTimer = undefined;
-		turn.idleShortened = false;
+		turn.idleAdjusted = false;
 		if (turn.parks > 0) return; // parked: idle timer resumes on unpark
-		const idleMs = this.#idleBudgetMs(turn);
+		const baseIdleMs = this.#idleBudgetMs(turn);
 		// 0 disables the stall guard (config inactivityTimeoutMin: 0).
-		if (idleMs <= 0) return;
+		if (baseIdleMs <= 0) return;
 		if (delayMs === undefined) turn.lastActivityMs = this.#nowMs();
+		const idleMs = effectiveIdleTimeoutMs(baseIdleMs, turn.idleStretchUntilMs, turn.lastActivityMs);
 		const armedMs = delayMs ?? idleMs;
-		turn.idleShortened = armedMs < idleMs;
+		turn.idleAdjusted = armedMs !== baseIdleMs;
 		turn.idleTimer = setTimeout(() => {
 			if (turn.closed) return;
 			const silentMs = this.#nowMs() - turn.lastActivityMs;
@@ -1037,7 +1047,7 @@ export class AcpDriver implements TurnDriver {
 	#clearIdle(turn: ActiveTurn): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
 		turn.idleTimer = undefined;
-		turn.idleShortened = false;
+		turn.idleAdjusted = false;
 	}
 
 	// --- settling ----------------------------------------------------------------

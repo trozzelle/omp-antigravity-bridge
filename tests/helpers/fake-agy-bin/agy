@@ -57,6 +57,22 @@ case "$_line" in
     sleep 30
     exit 0
     ;;
+  *NOTIF-STRETCH*)
+    printf '%s\n' '{"event":"init","init":{"conversation_id":"conv-notif"}}'
+    printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"sleep 1","NotificationTimeoutSeconds":2}}}}'
+    printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","response_text":"background"}}'
+    sleep 0.6
+    printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"NOTIF-DONE"}}'
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"NOTIF-DONE","conversation_id":"conv-notif"}}'
+    exit 0
+    ;;
+  *NOTIF-MCP*)
+    printf '%s\n' '{"event":"init","init":{"conversation_id":"conv-notif-mcp"}}'
+    printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"ServerName":"pi-bridge","ToolName":"bash","NotificationTimeoutSeconds":2}}}}'
+    sleep 0.6
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"SHOULD-HAVE-STALLED","conversation_id":"conv-notif-mcp"}}'
+    exit 0
+    ;;
   *SUBAGENT-STEPS*)
     # agy 1.5.14 subagent spawn, frame shapes captured from a live
     # stream-json run: step_type "subagent" / tool_name "invoke_subagent"

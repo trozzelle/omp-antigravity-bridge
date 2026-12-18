@@ -207,6 +207,7 @@ describe("bridged subagent calls", () => {
 	it("give OMP's task tool the delegation window, and leave pi's task names alone", () => {
 		__setHostForTests("omp");
 		expect(defaultEscalateAfterMs("task")).toBe(DELEGATION_ESCALATE_MS);
+		expect(defaultEscalateAfterMs("task", [], 90_000)).toBe(90_000);
 		expect(defaultEscalateAfterMs("todo")).toBe(ESCALATE_AFTER_MS);
 		__setHostForTests("pi");
 		expect(defaultEscalateAfterMs("task")).toBe(ESCALATE_AFTER_MS);
