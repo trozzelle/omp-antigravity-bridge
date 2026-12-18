@@ -11,6 +11,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import bridgeExtension from "../../extensions/index.js";
 import { __setHostForTests } from "../../src/omp/host.js";
 import { __resetRealmForTests } from "../../src/runtime.js";
+import { warnToastText } from "../../src/warn-toast.js";
 
 const BOUND = "bound-conversation";
 const SESSION_ID = "session-under-test";
@@ -234,15 +235,9 @@ describe("/agy settings on OMP 19.2", () => {
 		expect(JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8")).inactivityTimeoutMin).toBe(0);
 	});
 
-	it("formats ACP and stream-json stall/timeout warning toasts cleanly", async () => {
-		const { formatWarningToast } = await import("../../extensions/index.js");
-		expect(formatWarningToast("stall")).toBe("Antigravity stalled with no output; the turn was stopped");
-		expect(formatWarningToast("stall:t1")).toBe("Antigravity stalled with no output; the turn was stopped");
-		expect(formatWarningToast("timeout")).toBe("Antigravity turn timed out");
-		expect(formatWarningToast("timeout:t1")).toBe("Antigravity turn timed out");
-		expect(formatWarningToast("abort:1")).toBeUndefined();
-		expect(formatWarningToast("connection-exited")).toBeUndefined();
-		expect(formatWarningToast("turn-end")).toBe("Antigravity warning: turn-end");
+	it("keeps actionable history and message budget warnings alongside the shared driver toasts", () => {
+		expect(warnToastText("acp-message-over-budget", { bytes: 161000, budget: 160000 })).toMatch(/161000.*160000.*no context summary/);
+		expect(warnToastText("sync-budget-fallback")).toContain("digest handoff until the session is compacted");
 	});
 });
 
