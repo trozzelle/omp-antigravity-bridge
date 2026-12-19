@@ -25,7 +25,7 @@ It uses your own Google account, so read the [terms of service](#terms-of-servic
 
   If `agy` is missing, the plugin offers to run Google's installer when you start OMP interactively. It looks for `agy` on `PATH`, or at `AGY_BIN`.
 
-Tested with OMP 19.8.2 and agy 1.6.0.
+Tested with OMP 19.8.4 and agy 1.6.1.
 
 ## Install
 
@@ -53,7 +53,7 @@ Pick an `antigravity` model in `/model`, or pass one on the command line:
 
 ```bash
 omp --model antigravity/gemini-4-hydrogen
-omp --model antigravity/gemini-3-8-flash:low   # thinking level via OMP's :level suffix
+omp --model antigravity/gemini-4-hydrogen:low  # thinking level via OMP's :level suffix
 omp models find antigravity                    # the models your account offers
 ```
 
@@ -81,7 +81,7 @@ You can also steer agy toward specific extensions or promote tools into the dire
 - `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/prompt-append.md` — appended verbatim to the system prompt block sent to agy (capped at 16,384 characters; skipped in lean-agent mode).
 - `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/direct-tools.txt` — one eligible tool name per line (`#` comments) to expose directly in ACP `tools/list` with its full schema instead of behind `bridge_tool_info` / `bridge_call_tool` (ACP `all`, `mcp` and `codemode` modes, except with a lean agent). Start a new conversation or restart OMP to refresh cached declarations.
 
-On OMP 19.8.2, `/btw` can look up an answer with OMP's `read`, `grep` and `glob` when available. These calls use a separate conversation and never answer the main turn's pending tool calls. See [side questions](docs/OMP.md#side-questions) for limits.
+On OMP 19.8.2 and newer, `/btw` can look up an answer with OMP's `read`, `grep` and `glob` when available. These calls use a separate conversation and never answer the main turn's pending tool calls. See [side questions](docs/OMP.md#side-questions) for limits.
 
 ### AskAntigravity
 

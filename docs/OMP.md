@@ -2,11 +2,11 @@
 
 This fork runs the Antigravity bridge inside [OMP (oh-my-pi)](https://github.com/can1357/oh-my-pi). Features match upstream; the differences below come from how OMP differs from pi. Install and usage: [README](../README.md).
 
-Tested with OMP 19.8.2 and agy 1.6.0.
+Tested with OMP 19.8.4 and agy 1.6.1.
 
 Security guarantees the fork adds or changes under OMP, each tied to a regression test, are listed in [OMP-security-guarantees.md](OMP-security-guarantees.md), an addendum to upstream's [security-guarantees.md](security-guarantees.md).
 
-Settings, logs and session bindings live under OMP's directories: `~/.omp/agent/antigravity-bridge/` and `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/logs/`. Model ids leave out the thinking tier (`antigravity/gemini-3-8-flash`, not `antigravity/gemini-3-8-flash-low`); choose the tier with OMP's thinking level (`:low`, `:high`, …).
+Settings, logs and session bindings live under OMP's directories: `~/.omp/agent/antigravity-bridge/` and `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/logs/`. Model ids leave out the thinking tier (`antigravity/gemini-4-hydrogen`, not `antigravity/gemini-4-hydrogen-low`); choose the tier with OMP's thinking level (`:low`, `:high`, …).
 
 ## Differences from upstream
 
@@ -101,7 +101,7 @@ Compaction, title and branch-summary calls use throwaway conversations. With an 
 
 ### Side questions
 
-OMP 19.8.2 can offer `read`, `grep` and `glob` to `/btw`. On ACP and isolated stream-json, each read-enabled question gets its own agy process and a temporary route on the existing listener. Only the offered, active, visible builtins in `bridgeTools: all` are available through that route. OMP runs the lookup, and the bridge returns the result to the waiting question without resuming or changing the main conversation. A follow-up gets OMP's topic history, not a persistent agy binding.
+OMP 19.8.2 and newer can offer `read`, `grep` and `glob` to `/btw`. On ACP and isolated stream-json, each read-enabled question gets its own agy process and a temporary route on the existing listener. Only the offered, active, visible builtins in `bridgeTools: all` are available through that route. OMP runs the lookup, and the bridge returns the result to the waiting question without resuming or changing the main conversation. A follow-up gets OMP's topic history, not a persistent agy binding.
 
 The private home excludes inherited MCP servers and asks agy to deny native file changes and commands. The read-only restriction on bridged tools is enforced by the bridge; agy's native tools are not an OS sandbox. Without a read-enabled side request or an isolated home, the bridge asks for text and refuses bridged calls instead of waiting for results OMP cannot deliver.
 
