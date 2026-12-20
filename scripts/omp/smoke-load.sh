@@ -94,12 +94,14 @@ fi
 
 actual="$(node -e '
 	const out = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+	const rows = [];
 	for (const m of out.models ?? []) {
 		if (m.provider !== "antigravity") continue;
 		const thinking = Array.isArray(m.thinking) && m.thinking.length ? m.thinking.join(",") : "none";
-		console.log(`${m.selector}\t${thinking}`);
+		rows.push(`${m.selector}\t${thinking}`);
 	}
-' "$scratch/stdout" | sort)" || { show_output; fail "omp output is not the expected JSON"; }
+	console.log(rows.sort().join("\n"));
+' "$scratch/stdout")" || { show_output; fail "omp output is not the expected JSON"; }
 
 if [[ "$actual" != "$expected" ]]; then
 	show_output

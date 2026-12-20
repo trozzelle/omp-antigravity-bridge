@@ -49,6 +49,7 @@ describe("provider model registration thinking metadata across hosts", () => {
 	const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
 	const savedEngine = process.env.AGY_ENGINE;
 	const savedBin = process.env.AGY_BIN;
+	const savedDebug = process.env.AGY_DEBUG;
 
 	beforeEach(async () => {
 		tmp = fs.mkdtempSync(path.join(os.tmpdir(), "omp-model-thinking-"));
@@ -59,6 +60,7 @@ describe("provider model registration thinking metadata across hosts", () => {
 		process.env.PI_CODING_AGENT_DIR = path.join(tmp, "agent");
 		process.env.AGY_BIN = path.join(tmp, "no-such-agy");
 		process.env.AGY_ENGINE = "acp";
+		delete process.env.AGY_DEBUG;
 		await __resetRealmForTests();
 	});
 
@@ -76,6 +78,8 @@ describe("provider model registration thinking metadata across hosts", () => {
 			else process.env.AGY_ENGINE = savedEngine;
 			if (savedBin === undefined) delete process.env.AGY_BIN;
 			else process.env.AGY_BIN = savedBin;
+			if (savedDebug === undefined) delete process.env.AGY_DEBUG;
+			else process.env.AGY_DEBUG = savedDebug;
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
 	});
