@@ -35,13 +35,21 @@ else
 	[[ ! -e "$root/node_modules" ]] || fail "$root has node_modules; the layout under test must be self-contained"
 fi
 
-# Expected models: every id in FALLBACK_MODELS, as antigravity/<id>.
-expected="$(awk '
-	/^export const FALLBACK_MODELS/ { on = 1; next }
-	on && /^\];/ { exit }
-	on { if (match($0, /id: "[^"]+"/)) print "antigravity/" substr($0, RSTART + 5, RLENGTH - 6) }
-' src/models.ts | sort)"
-[[ -n "$expected" ]] || fail "could not read FALLBACK_MODELS ids from src/models.ts"
+# Expected models: every id and effort ladder in FALLBACK_MODELS, as antigravity/<id>\t<efforts|none>.
+expected="$(node -e '
+	const src = require("node:fs").readFileSync("src/models.ts", "utf8");
+	const block = src.match(/export const FALLBACK_MODELS[^=]*=\s*\[([\s\S]*?)\];/)?.[1] ?? "";
+	const rows = [];
+	for (const line of block.split("\n")) {
+		const id = /\bid:\s*"([^"]+)"/.exec(line)?.[1];
+		if (!id) continue;
+		const effRaw = /\befforts:\s*\[([^\]]*)\]/.exec(line)?.[1];
+		const efforts = effRaw ? [...effRaw.matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
+		rows.push(`antigravity/${id}\t${efforts.length ? efforts.join(",") : "none"}`);
+	}
+	console.log(rows.sort().join("\n"));
+')"
+[[ -n "$expected" ]] || fail "could not read FALLBACK_MODELS from src/models.ts"
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
@@ -86,8 +94,14 @@ fi
 
 actual="$(node -e '
 	const out = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-	for (const m of out.models ?? []) if (m.provider === "antigravity") console.log(m.selector);
-' "$scratch/stdout" | sort)" || { show_output; fail "omp output is not the expected JSON"; }
+	const rows = [];
+	for (const m of out.models ?? []) {
+		if (m.provider !== "antigravity") continue;
+		const thinking = Array.isArray(m.thinking) && m.thinking.length ? m.thinking.join(",") : "none";
+		rows.push(`${m.selector}\t${thinking}`);
+	}
+	console.log(rows.sort().join("\n"));
+' "$scratch/stdout")" || { show_output; fail "omp output is not the expected JSON"; }
 
 if [[ "$actual" != "$expected" ]]; then
 	show_output
@@ -95,11 +109,11 @@ if [[ "$actual" != "$expected" ]]; then
 	echo "$expected" >&2
 	echo "--- actual ---" >&2
 	echo "${actual:-<none>}" >&2
-	fail "antigravity models differ from FALLBACK_MODELS"
+	fail "antigravity models or thinking tiers differ from FALLBACK_MODELS"
 fi
 
-echo "PASS: $(wc -l <<<"$actual" | tr -d ' ') antigravity models registered, no extension load errors"
-while IFS= read -r selector; do echo "  $selector"; done <<<"$actual"
+echo "PASS: $(wc -l <<<"$actual" | tr -d ' ') antigravity models registered with exact thinking tiers, no extension load errors"
+while IFS=$'\t' read -r selector thinking; do echo "  $selector ($thinking)"; done <<<"$actual"
 
 # Builtin tripwire (checkout only: it loads scripts/omp/*.ts): the bridge
 # catalog bridges every OMP builtin it has not classified, so a builtin new to

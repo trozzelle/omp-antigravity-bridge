@@ -4,6 +4,7 @@
 
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { Engine } from "../config.js";
+import type { AgyEffort } from "../models.js";
 import { loadOmpSettingsLookup } from "./approval-settings.js";
 import { initHost, isOmpHost } from "./host.js";
 import { ModelChangeTracker } from "./model-change.js";
@@ -88,4 +89,21 @@ export function ompRefusesPatchCleanup(ui: Pick<ExtensionUIContext, "notify"> | 
  *  keeps it out of every model's tool list and discovery catalog. */
 export function shouldRegisterReplayWrapper(engine: Engine): boolean {
 	return !(isOmpHost() && engine === "acp");
+}
+
+export interface OmpModelThinking {
+	mode: "effort";
+	efforts: readonly AgyEffort[];
+	requiresEffort: true;
+}
+
+/** OMP ignores pi's `thinkingLevelMap` on registered provider models and falls
+ *  back to `["minimal", "low", "medium", "high"]` unless `thinking` is set,
+ *  which drops `xhigh` and advertises unsupported tiers. Return OMP's canonical
+ *  thinking metadata on OMP hosts only; empty spread under pi. */
+export function ompModelThinking(
+	efforts: readonly AgyEffort[] | undefined,
+): { thinking: OmpModelThinking } | Record<string, never> {
+	if (!isOmpHost() || !efforts || efforts.length === 0) return {};
+	return { thinking: { mode: "effort", efforts: [...efforts], requiresEffort: true } };
 }
