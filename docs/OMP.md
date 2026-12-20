@@ -2,7 +2,7 @@
 
 This fork runs the Antigravity bridge inside [OMP (oh-my-pi)](https://github.com/can1357/oh-my-pi). Features match upstream; the differences below come from how OMP differs from pi. Install and usage: [README](../README.md).
 
-Tested with OMP 19.8.4 and agy 1.6.1.
+Tested with OMP 19.8.6 and agy 1.6.1.
 
 Security guarantees the fork adds or changes under OMP, each tied to a regression test, are listed in [OMP-security-guarantees.md](OMP-security-guarantees.md), an addendum to upstream's [security-guarantees.md](security-guarantees.md).
 
