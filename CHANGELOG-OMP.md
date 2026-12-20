@@ -4,6 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+- omp: register OMP-native `thinking` effort ladders for `antigravity/*` models so `xhigh` is selectable on supported models and unsupported tiers like `minimal` are not advertised (models)
 - omp: tested with OMP 19.8.4 and agy 1.6.1; CI installs OMP 19.8.4 (packaging, docs)
 
 ## v1.23.7-omp.1 - 2026-12-18

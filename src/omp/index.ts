@@ -21,11 +21,13 @@ export type { DialogRow } from "./dialog-types.js";
 export {
 	createOmpOneshots,
 	isOmpWorkerRealm,
+	ompModelThinking,
 	ompRefusesPatchCleanup,
 	ompSessionKind,
 	setupOmpHost,
 	shouldRegisterReplayWrapper,
 	watchOmpModelChanges,
+	type OmpModelThinking,
 } from "./extension.js";
 export { isOmpHost } from "./host.js";
 export { importLegacyDialogs } from "./legacy-ui.js";

@@ -53,8 +53,8 @@ Pick an `antigravity` model in `/model`, or pass one on the command line:
 
 ```bash
 omp --model antigravity/gemini-4-hydrogen
-omp --model antigravity/gemini-4-hydrogen:low  # thinking level via OMP's :level suffix
-omp models find antigravity                    # the models your account offers
+omp --model antigravity/gemini-4-hydrogen --thinking xhigh  # set the thinking level
+omp models find antigravity                                 # the models your account offers
 ```
 
 Model ids come from `agy models`, without the thinking tier. OMP reads the list at startup, so restart it after `agy update`.

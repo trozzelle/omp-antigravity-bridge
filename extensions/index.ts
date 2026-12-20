@@ -136,7 +136,7 @@ import { patchStatus, restorePatch } from "../src/patch-cleanup.js";
 import { withDialogLock } from "../src/dialog-lock.js";
 import {
 	POLL_RUN_CARD, acpPermissionPolicy, applySettingsChange, canonicalToolArgPaths, collectOmpNativeFileOps, createOmpOneshots, effectiveGateMode, emitDisplayCard, emitNativeEventStep, importLegacyDialogs, isOmpHost,
-	isOmpWorkerRealm, nativeStepMode, nativeStepsPickerRows, nativeStepsSettingsRows, ompRefusesPatchCleanup, ompSettingsMenu,
+	isOmpWorkerRealm, nativeStepMode, nativeStepsPickerRows, nativeStepsSettingsRows, ompModelThinking, ompRefusesPatchCleanup, ompSettingsMenu,
 	ompSessionKind, pollRunSummary, readOmpApprovalSettings, registerCardContextFilter, registerCardRenderers, runStepsCommand, sessionKindOf,
 	setupOmpHost, shouldRegisterReplayWrapper, showReport, watchOmpModelChanges, wireOmpApprovalGate, type DialogRow, type NativeSteps, type SessionKind,
 } from "../src/omp/index.js";
@@ -900,13 +900,14 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		baseUrl: "agy-bridge://antigravity",
 		apiKey: "not-used",
 		api: "agy-bridge",
-		models: models.map((m) => ({
+		models: models.map((m, i) => ({
 			id: m.id,
 			name: m.name,
 			api: m.api,
 			label: m.label,
 			reasoning: m.reasoning,
 			thinkingLevelMap: m.thinkingLevelMap,
+			...ompModelThinking(entries[i]?.efforts),
 			input: m.input,
 			cost: m.cost,
 			contextWindow: m.contextWindow,

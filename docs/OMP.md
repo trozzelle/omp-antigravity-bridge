@@ -6,7 +6,7 @@ Tested with OMP 19.8.4 and agy 1.6.1.
 
 Security guarantees the fork adds or changes under OMP, each tied to a regression test, are listed in [OMP-security-guarantees.md](OMP-security-guarantees.md), an addendum to upstream's [security-guarantees.md](security-guarantees.md).
 
-Settings, logs and session bindings live under OMP's directories: `~/.omp/agent/antigravity-bridge/` and `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/logs/`. Model ids leave out the thinking tier (`antigravity/gemini-4-hydrogen`, not `antigravity/gemini-4-hydrogen-low`); choose the tier with OMP's thinking level (`:low`, `:high`, …).
+Settings, logs and session bindings live under OMP's directories: `~/.omp/agent/antigravity-bridge/` and `~/.omp/extensions-data/estebanforge/pi-antigravity-bridge/logs/`. Model ids leave out the thinking tier (`antigravity/gemini-4-hydrogen`, not `antigravity/gemini-4-hydrogen-low`); choose the tier with OMP's thinking level (`--thinking low`, `--thinking xhigh`, …).
 
 ## Differences from upstream
 
