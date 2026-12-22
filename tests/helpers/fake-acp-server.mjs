@@ -188,6 +188,11 @@ async function handle(msg) {
 
   switch (method) {
     case "initialize":
+      if (process.env.ACP_FAKE_FAIL_INIT_MARKER && fs.existsSync(process.env.ACP_FAKE_FAIL_INIT_MARKER)) {
+        try { fs.unlinkSync(process.env.ACP_FAKE_FAIL_INIT_MARKER); } catch { /* already gone */ }
+        error(id, -32000, "Simulated init failure");
+        return;
+      }
       result(id, {
         protocolVersion: 1,
         agentCapabilities: {

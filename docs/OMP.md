@@ -34,9 +34,9 @@ With `systemPrompt: on`, agy receives the parts of OMP's system prompt it can us
 - the additional workspace directories, when you added any;
 - the skills list, pointed at the bridge's `activate_skill` tool (left out when the bridge offers no skills);
 - the always-apply rules;
-- the text you appended with `--append-system-prompt` or `APPEND_SYSTEM.md`.
+- the text you appended with `--append-system-prompt`, `APPEND_SYSTEM.md`, or per-model instructions using the default `at: append` placement.
 
-Everything else in OMP's default prompt is left out because agy cannot follow it: the tool and harness instructions, the domain-rule list, the workstation summary, the workspace tree, the eval helper notes, and OMP's generated `## MCP Tool Commands` bash list (those tools already ride `bridge_tool_info` / `bridge_call_tool`, while `## MCP Server Instructions` are kept). A subagent's own prompt (its role, context, working-tree limits and completion instructions) is sent to agy as is. If you replaced OMP's system prompt with your own (a custom prompt or a `SYSTEM.md` template), it is sent to agy as is.
+Everything else in OMP's default prompt is left out (including per-model instructions anchored to OMP's built-in template slots) because agy cannot follow it: the tool and harness instructions, the domain-rule list, the workstation summary, the workspace tree, the eval helper notes, and OMP's generated `## MCP Tool Commands` bash list (those tools already ride `bridge_tool_info` / `bridge_call_tool`, while `## MCP Server Instructions` are kept). A subagent's own prompt (its role, context, working-tree limits and completion instructions) is sent to agy as is. If you replaced OMP's system prompt with your own (a custom prompt or a `SYSTEM.md` template), it is sent to agy as is.
 
 `systemPrompt: off` applies to the agent's own turns only. OMP's one-shot calls (session titles, compaction and branch summaries) always send their system prompt, because it holds their instructions.
 
