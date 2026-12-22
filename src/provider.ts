@@ -1352,6 +1352,11 @@ interface PendingRoundTrip {
 	 *  handle, so the settling value must go to the registry, not the socket. */
 	escalated?: boolean;
 	escalateTimer?: NodeJS.Timeout;
+	/** True once consumeActivity emits toolUse to pi/OMP (or immediately when
+	 *  dispatch tracking is off in standalone unit tests). While false, a
+	 *  concurrent sibling call is still sitting in turn.buffer behind an
+	 *  earlier call and pi/OMP has never received its toolCall. */
+	dispatched?: boolean;
 	onAbort?: () => void;
 	signal?: AbortSignal;
 }
@@ -1386,9 +1391,17 @@ export class ToolRoundTrips {
 	 *  arrive with the park already gone. Bounded; consumed by the
 	 *  late-delivery path (see buildLateResultPrompt). */
 	#dead = new Map<string, { name: string; reason: string }>();
+	/** Queued calls that failed or were dropped before consumeActivity emitted
+	 *  their toolUse, so draining their stale activity skips emitting a ghost
+	 *  toolCall. Bounded to MAX_PARK_TOMBSTONES. */
+	#droppedBeforeDispatch = new Set<string>();
 	#escalations = new EscalationRegistry();
 	#escalateAfterMs: number | ((name: string) => number);
 	#escalatedTimeoutMs: number | (() => number);
+	#preDispatchEscalateMs: number;
+	/** TurnHandles being drained by runTurnDriver: bridge/approval calls on
+	 *  these handles stay undispatched until consumeActivity emits toolUse. */
+	#trackedHandles = new WeakSet<TurnHandle>();
 	#getDriver: () => TurnDriver;
 	#log: (s: string, d?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
 	/** Approval park controls (mcp-server handle). Assigned by the extension
@@ -1401,12 +1414,83 @@ export class ToolRoundTrips {
 	constructor(
 		driver: TurnDriver | (() => TurnDriver),
 		log?: (s: string, d?: unknown, level?: "debug" | "info" | "warn" | "error") => void,
-		opts: { escalateAfterMs?: number | ((name: string) => number); escalatedTimeoutMs?: number | (() => number) } = {},
+		opts: {
+			escalateAfterMs?: number | ((name: string) => number);
+			escalatedTimeoutMs?: number | (() => number);
+			preDispatchEscalateMs?: number;
+		} = {},
 	) {
 		this.#getDriver = typeof driver === "function" ? driver : () => driver;
 		this.#log = log ?? (() => {});
 		this.#escalateAfterMs = opts.escalateAfterMs ?? defaultEscalateAfterMs;
 		this.#escalatedTimeoutMs = opts.escalatedTimeoutMs ?? ESCALATED_TIMEOUT_MS;
+		this.#preDispatchEscalateMs = opts.preDispatchEscalateMs ?? DELEGATION_ESCALATE_MS;
+	}
+
+	/** Opt a live TurnHandle into queued-vs-dispatched tracking (called by
+	 *  drainTurn). Standalone unit tests that call onToolCall() on synthetic
+	 *  handles without drainTurn keep immediate-dispatch behavior. */
+	trackDispatchFor(handle: TurnHandle): void {
+		this.#trackedHandles.add(handle);
+	}
+
+	/** Release dispatch tracking once drainTurn finishes without parking. */
+	untrackDispatchFor(handle: TurnHandle): void {
+		this.#trackedHandles.delete(handle);
+	}
+
+	/** Record that consumeActivity is emitting toolUse for callId into pi/OMP.
+	 *  Swaps any pre-dispatch HTTP safety timer for the tool's own escalation
+	 *  window. Returns false only when callId was parked here and failed before
+	 *  dispatch, telling consumeActivity to skip the stale queued activity. */
+	markDispatched(callId: string): boolean {
+		if (this.#droppedBeforeDispatch.delete(callId)) return false;
+		const entry = this.#pending.get(callId);
+		if (!entry || entry.dispatched !== false) return true;
+		entry.dispatched = true;
+		if (entry.kind === "bridge" && !entry.escalated) {
+			if (entry.escalateTimer) {
+				clearTimeout(entry.escalateTimer);
+				entry.escalateTimer = undefined;
+			}
+			const escalateAfterMs = this.#resolveEscalateAfterMs(entry.name);
+			if (escalateAfterMs > 0) this.#armEscalation(callId, entry, escalateAfterMs);
+		}
+		return true;
+	}
+
+	#resolveEscalateAfterMs(name: string): number {
+		return typeof this.#escalateAfterMs === "function" ? this.#escalateAfterMs(name) : this.#escalateAfterMs;
+	}
+
+	#rememberDroppedBeforeDispatch(callId: string): void {
+		this.#droppedBeforeDispatch.add(callId);
+		while (this.#droppedBeforeDispatch.size > MAX_PARK_TOMBSTONES) {
+			const oldest = this.#droppedBeforeDispatch.values().next().value;
+			if (oldest === undefined) break;
+			this.#droppedBeforeDispatch.delete(oldest);
+		}
+	}
+
+	#armEscalation(callId: string, entry: PendingRoundTrip, delayMs: number): void {
+		entry.escalateTimer = setTimeout(() => {
+			const e = this.#pending.get(callId);
+			// Resolved (or failed) between arm and fire: nothing to escalate.
+			if (!e || e.kind !== "bridge" || e.escalated) return;
+			e.escalated = true;
+			// Human-gated calls (commit previews, permission dialogs) can
+			// block far longer than the standard park TTL; re-arm generously.
+			if (e.timer) {
+				clearTimeout(e.timer);
+				const ttlMs = typeof this.#escalatedTimeoutMs === "function" ? this.#escalatedTimeoutMs() : this.#escalatedTimeoutMs;
+				e.timer = setTimeout(() => {
+					const mins = Math.round(ttlMs / 60_000);
+					this.#fail(callId, `escalated bridge call timed out after ${mins} minute${mins === 1 ? "" : "s"}`);
+				}, ttlMs);
+			}
+			this.#escalations.escalate(callId, e.name);
+			e.resolve!({ escalated: true, callId, name: e.name });
+		}, delayMs);
 	}
 
 	get pendingIds(): string[] {
@@ -1529,6 +1613,7 @@ export class ToolRoundTrips {
 			name: call.name,
 			nativeName: native,
 			started: Date.now(),
+			dispatched: !this.#trackedHandles.has(handle),
 			timer: setTimeout(() => {
 				this.#failApproval(
 					ticket,
@@ -1549,6 +1634,7 @@ export class ToolRoundTrips {
 		const entry = this.#pending.get(ticket);
 		this.#pending.delete(ticket);
 		if (entry?.timer) clearTimeout(entry.timer);
+		if (entry?.dispatched === false) this.#rememberDroppedBeforeDispatch(ticket);
 		const resolved = this.#approvalPark?.resolve(ticket, { allow: false, reason }) ?? false;
 		this.#log(
 			resolved ? `approval-${cause}` : "approval-late",
@@ -1571,18 +1657,19 @@ export class ToolRoundTrips {
 				dropped++;
 				continue;
 			}
-			if (entry.kind === "bridge" && entry.escalated && !opts.includeEscalated) continue;
+			if (entry.kind === "bridge" && entry.escalated && entry.dispatched !== false && !opts.includeEscalated) continue;
 			this.#fail(id, reason, { tombstone: false });
 			dropped++;
 		}
 		return dropped;
 	}
 
-	/** Fail all pending calls (driver recycle/shutdown path). Escalated bridge
-	 *  calls are skipped: their HTTP request was already answered with a poll
-	 *  handle, and the agy turn ending does NOT make the still-running pi tool
-	 *  a failure. They settle through resolve(), their own 30m timer, or an
-	 *  abort signal on the pi tool call. */
+	/** Fail all pending calls (driver recycle/shutdown path). Dispatched
+	 *  escalated bridge calls are skipped: their HTTP request was already
+	 *  answered with a poll handle, and the agy turn ending does NOT make the
+	 *  still-running pi tool a failure. Undispatched siblings still queued in
+	 *  turn.buffer never reached pi/OMP, so their buffer is gone with the turn
+	 *  and they must fail here instead of stranding as running escalations. */
 	failAll(reason: string): void {
 		for (const id of [...this.#pending.keys()]) {
 			const entry = this.#pending.get(id);
@@ -1590,7 +1677,7 @@ export class ToolRoundTrips {
 				this.#failApproval(id, reason, "shutdown");
 				continue;
 			}
-			if (entry?.kind === "bridge" && entry.escalated) continue;
+			if (entry?.kind === "bridge" && entry.escalated && entry.dispatched !== false) continue;
 			this.#fail(id, reason);
 		}
 	}
@@ -1607,7 +1694,12 @@ export class ToolRoundTrips {
 		clearTimeout(entry.timer);
 		if (entry.escalateTimer) clearTimeout(entry.escalateTimer);
 		if (entry.onAbort && entry.signal) entry.signal.removeEventListener("abort", entry.onAbort);
-		if (tombstone) {
+		const wasUndispatched = entry.dispatched === false;
+		if (wasUndispatched) this.#rememberDroppedBeforeDispatch(callId);
+		// Only calls pi/OMP actually received can produce a late toolResult;
+		// an undispatched sibling never emitted a toolCall, so recording a
+		// #dead tombstone would leak an unconsumable entry.
+		if (tombstone && !wasUndispatched) {
 			this.#dead.set(callId, { name: entry.name, reason });
 			while (this.#dead.size > MAX_PARK_TOMBSTONES) {
 				const oldest = this.#dead.keys().next().value;
@@ -1651,27 +1743,12 @@ export class ToolRoundTrips {
 			}, BRIDGE_TIMEOUT_MS);
 			const onAbort = () => this.#fail(callId, "agy disconnected before the tool result arrived");
 			signal.addEventListener("abort", onAbort, { once: true });
-			const entry: PendingRoundTrip = { kind: "bridge", name, resolve, reject, timer, onAbort, signal };
-			const escalateAfterMs = typeof this.#escalateAfterMs === "function" ? this.#escalateAfterMs(name) : this.#escalateAfterMs;
+			const dispatched = !this.#trackedHandles.has(handle);
+			const entry: PendingRoundTrip = { kind: "bridge", name, resolve, reject, timer, onAbort, signal, dispatched };
+			const escalateAfterMs = this.#resolveEscalateAfterMs(name);
 			if (escalateAfterMs > 0) {
-				entry.escalateTimer = setTimeout(() => {
-					const e = this.#pending.get(callId);
-					// Resolved (or failed) between arm and fire: nothing to escalate.
-					if (!e || e.kind !== "bridge") return;
-					e.escalated = true;
-					// Human-gated calls (commit previews, permission dialogs) can
-					// block far longer than the standard park TTL; re-arm generously.
-					if (e.timer) {
-						clearTimeout(e.timer);
-						const ttlMs = typeof this.#escalatedTimeoutMs === "function" ? this.#escalatedTimeoutMs() : this.#escalatedTimeoutMs;
-						e.timer = setTimeout(() => {
-							const mins = Math.round(ttlMs / 60_000);
-							this.#fail(callId, `escalated bridge call timed out after ${mins} minute${mins === 1 ? "" : "s"}`);
-						}, ttlMs);
-					}
-					this.#escalations.escalate(callId, e.name);
-					resolve({ escalated: true, callId, name: e.name });
-				}, escalateAfterMs);
+				const initialDelayMs = dispatched ? escalateAfterMs : Math.max(escalateAfterMs, this.#preDispatchEscalateMs);
+				this.#armEscalation(callId, entry, initialDelayMs);
 			}
 			this.#pending.set(callId, entry);
 			// Strip the internal marker fields from model-supplied args (peer
@@ -2161,6 +2238,9 @@ export function consumeActivity(
 			appendThinking(stream, blocks, `[agy tool: ${activity.name} failed: ${activity.message}]\n`);
 			return "continue";
 		case "bridge_call": {
+			// Skip calls that already failed or were dropped while queued in
+			// turn.buffer behind an earlier parallel sibling.
+			if (feats.roundTrips && !feats.roundTrips.markDispatched(activity.callId)) return "continue";
 			// Park the pi call: real tool name + args, toolUse stopReason. pi
 			// executes; the toolResult returns on the next stream call.
 			// Driver args are JSON-decoded off the agy wire, so the JsonValue
@@ -3134,23 +3214,32 @@ async function runTurnDriver(
 	};
 
 	const drainTurn = async (h: TurnHandle): Promise<"parked" | undefined> => {
-		for (;;) {
-			const activity = await h.next();
-			if (!activity) break;
-			if (activity.type === "text") {
-				tailText += activity.delta;
-			} else if (activity.type !== "usage") {
-				sawToolOrThought = true;
-				tailText = "";
+		deps.roundTrips.trackDispatchFor(h);
+		let parked = false;
+		try {
+			for (;;) {
+				const activity = await h.next();
+				if (!activity) break;
+				if (activity.type === "text") {
+					tailText += activity.delta;
+				} else if (activity.type !== "usage") {
+					sawToolOrThought = true;
+					tailText = "";
+				}
+				if (toolsDisabled && activity.type === "bridge_call") {
+					// Answers the parked MCP call (an approval ticket reads as a deny),
+					// so agy's turn keeps going and the model replies in text.
+					deps.roundTrips.resolve(activity.callId, TOOLS_DISABLED_RESULT, true);
+					deps.log?.("bridge-call-refused", { tool: activity.name, reason: "toolChoice none" }, "info");
+					continue;
+				}
+				if (consumeActivity(stream, blocks, activity, diffCtx, cwd, feats) === "parked") {
+					parked = true;
+					return "parked";
+				}
 			}
-			if (toolsDisabled && activity.type === "bridge_call") {
-				// Answers the parked MCP call (an approval ticket reads as a deny),
-				// so agy's turn keeps going and the model replies in text.
-				deps.roundTrips.resolve(activity.callId, TOOLS_DISABLED_RESULT, true);
-				deps.log?.("bridge-call-refused", { tool: activity.name, reason: "toolChoice none" }, "info");
-				continue;
-			}
-			if (consumeActivity(stream, blocks, activity, diffCtx, cwd, feats) === "parked") return "parked";
+		} finally {
+			if (!parked) deps.roundTrips.untrackDispatchFor(h);
 		}
 	};
 	if ((await drainTurn(handle)) === "parked") {
