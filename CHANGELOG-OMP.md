@@ -4,7 +4,10 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: coordinate staged ACP home ownership across failed-init retries and release pre-spawn or exited `initialize` failures immediately, so a dying child never deletes a queued retry's `--gemini-dir` and Bun spawn errors leave no stale home behind (isolation) [upstreamable]
+- omp: keep `/btw` read-only staged-home isolation intact across `AcpDriver`'s stable-home respawns and refresh side hooks atomically (side questions)
+- omp: add MCP `readOnlyHint` annotations for verified OMP read-only builtins (`read`, `grep`, `find`, `glob`), sort command-derived skills deterministically by codepoint, and preempt parked turns before `/tree` branch summaries (tools, skills, compaction)
+- omp: tested with OMP 19.8.9 and agy 1.6.1; CI installs OMP 19.8.9 (packaging, docs)
 
 ## v1.23.9-omp.1 - 2026-12-20
 

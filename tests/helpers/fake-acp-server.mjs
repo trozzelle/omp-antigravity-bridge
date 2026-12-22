@@ -110,6 +110,7 @@ function logReq(obj) {
 	// the "driver should have probed session/cancel" assertion flake ~1-in-3.
 	if (logPath) fs.appendFileSync(logPath, JSON.stringify(obj) + "\n");
 }
+if (process.env.ACP_FAKE_LOG_ARGV === "1") logReq({ _argv: process.argv.slice(2) });
 
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
@@ -187,13 +188,18 @@ async function handle(msg) {
 
   switch (method) {
     case "initialize":
+      if (process.env.ACP_FAKE_FAIL_INIT_MARKER && fs.existsSync(process.env.ACP_FAKE_FAIL_INIT_MARKER)) {
+        try { fs.unlinkSync(process.env.ACP_FAKE_FAIL_INIT_MARKER); } catch { /* already gone */ }
+        error(id, -32000, "Simulated init failure");
+        return;
+      }
       result(id, {
         protocolVersion: 1,
         agentCapabilities: {
           loadSession: true,
           promptCapabilities: { image: true, audio: true, embeddedContext: true },
           mcpCapabilities: { http: true, sse: true },
-          sessionCapabilities: { list: {}, resume: {} },
+          sessionCapabilities: { list: {}, resume: {}, fork: {} },
           auth: { logout: {} },
         },
         authMethods: [],
@@ -244,6 +250,17 @@ async function handle(msg) {
         return;
       }
       result(id, { configOptions: [] });
+      return;
+
+    case "session/fork":
+      if (scenario === "fork-fails") {
+        error(id, -32000, "fork failed");
+        return;
+      }
+      if (scenario === "fork-hang") {
+        return;
+      }
+      result(id, { sessionId: `forked-${params?.sessionId ?? sessionId}` });
       return;
 
     case "session/set_config_option":
@@ -609,6 +626,20 @@ async function streamPrompt() {
       }, completeMs);
       timers.push(t);
     }
+    return;
+  }
+  if (scenario === "queue") {
+    if (promptCount === 1) {
+      await sleep(300);
+      notifyChunk("A-DONE");
+    } else {
+      notifyChunk(`C-DONE-${promptCount}`);
+    }
+    if (pendingPromptId !== null) {
+      result(pendingPromptId, { stopReason: "end_turn" });
+      pendingPromptId = null;
+    }
+    streaming = false;
     return;
   }
   if (scenario === "cancel") {

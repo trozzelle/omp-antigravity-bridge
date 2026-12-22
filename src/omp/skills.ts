@@ -101,5 +101,6 @@ export function skillsFromCommands(pi: SkillCommandsHost, options: SkillsFromCom
 		seen.add(skill.name);
 		out.push(skill);
 	}
+	out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	return out;
 }

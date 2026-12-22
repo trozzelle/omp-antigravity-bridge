@@ -25,7 +25,7 @@ It uses your own Google account, so read the [terms of service](#terms-of-servic
 
   If `agy` is missing, the plugin offers to run Google's installer when you start OMP interactively. It looks for `agy` on `PATH`, or at `AGY_BIN`.
 
-Tested with OMP 19.8.6 and agy 1.6.1.
+Tested with OMP 19.8.9 and agy 1.6.1.
 
 ## Install
 
@@ -85,7 +85,7 @@ On OMP 19.8.2 and newer, `/btw` can look up an answer with OMP's `read`, `grep` 
 
 ### AskAntigravity
 
-Any model can call `AskAntigravity` to ask Gemini a one-off question. Each call runs a separate `agy -p` process, by default with model `gemini-4-hydrogen` and thinking `medium`. Change the defaults with `/agy model` and `/agy thinking`.
+Any model can call `AskAntigravity` to ask Gemini a one-off question. Each call runs a separate `agy -p` process, by default with model `gemini-helium` and thinking `medium`. Change the defaults with `/agy model` and `/agy thinking`.
 
 With `background: true` the call returns at once and the answer arrives later as a message. `/agy-stop` cancels a background run. Background runs aren't available in `-p` print mode.
 
@@ -132,7 +132,7 @@ Without the gate, agy runs commands without asking, like every other tool in a y
 | `skipPermissions`: auto-approve agy's own permission prompts (needed headless) | `on` | `/agy permissions on\|off` | `AGY_SKIP_PERMISSIONS` |
 | `turnTimeoutMin`: cap on one turn, in minutes; pauses while OMP tools run | `0` (no cap) in the TUI, `20` headless | `/agy timeout <1-1440\|off>` | `AGY_TURN_TIMEOUT_MIN` |
 | `inactivityTimeoutMin`: fail a turn after this many minutes of silence | `5` | `/agy inactivity <1-1440\|off>` | `AGY_INACTIVITY_TIMEOUT_MIN` |
-| `defaultModel`: the `AskAntigravity` model, as an alias or an exact id | `gemini-4-hydrogen` | `/agy model flash\|pro\|gemini` | `AGY_DEFAULT_MODEL` |
+| `defaultModel`: the `AskAntigravity` model, as an alias or an exact id | `gemini-helium` | `/agy model flash\|pro\|gemini` | `AGY_DEFAULT_MODEL` |
 | `defaultThinking`: the `AskAntigravity` thinking level | `medium` | `/agy thinking low\|medium\|high\|xhigh` | `AGY_DEFAULT_THINKING` |
 | `approvals.gateMode`: `auto` (follow OMP's approval settings), `dedicated` (always on), `off` | `auto` | | `AGY_APPROVALS` |
 | `approvals.mode`: `inherit` (OMP's approval mode decides), `ask`, `allow`, `deny` | `inherit` | | `AGY_APPROVALS_MODE` |

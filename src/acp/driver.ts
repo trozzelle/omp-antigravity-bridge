@@ -26,6 +26,8 @@ import type { AcpConnectionOptions, AcpPermissionHandler } from "./connection.js
 import { JsonRpcTimeoutError } from "./jsonrpc.js";
 import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.js";
 import { redactText } from "../redact.js";
+import { raceQueuedRun } from "../turn-queue.js";
+import { removeStagedAgyHome } from "./home.js";
 import { estimateTokens, synthesizeUsage } from "./usage-estimate.js";
 import {
 	effectiveIdleTimeoutMs,
@@ -237,6 +239,9 @@ export class AcpDriver implements TurnDriver {
 	#serverVersion: string | undefined;
 	#lastSessionId: string | undefined;
 	#agentInfo: { name?: string; title?: string } | undefined;
+	#homeTag = randomUUID().slice(0, 12);
+	#stagedHome: string | undefined;
+	#homeOwner: AcpConnection | undefined;
 
 	constructor(opts: AcpDriverOptions) {
 		this.#opts = opts;
@@ -313,7 +318,7 @@ export class AcpDriver implements TurnDriver {
 		let release!: () => void;
 		const prev = this.#queueTail;
 		this.#queueTail = new Promise<void>((r) => (release = r));
-		return prev
+		const pending = prev
 			.then(() => this.#runExclusive(request))
 			.then((handle) => {
 				void handle.outcome.catch(() => {}).then(() => release());
@@ -323,6 +328,7 @@ export class AcpDriver implements TurnDriver {
 				release();
 				throw err;
 			});
+		return raceQueuedRun(pending, request.signal);
 	}
 
 	reentry(): TurnHandle | null {
@@ -789,10 +795,20 @@ export class AcpDriver implements TurnDriver {
 		this.#stats.spawns += 1;
 		const lean = this.#opts.leanAgent?.();
 		const binArgs = typeof this.#opts.binArgs === "function" ? this.#opts.binArgs() : this.#opts.binArgs;
+		// Hand off stable-home ownership before starting a replacement so a
+		// previous dying child's late #finish() cannot delete the shared dir.
+		const prevHomeOwner = this.#opts.isolateHome ? this.#homeOwner : undefined;
+		prevHomeOwner?.keepHomeOnExit();
 		const conn = new AcpConnection({
 			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
 			binArgs: lean ? [...(binArgs ?? []), "--agent", lean.name] : binArgs,
-			isolateHome: this.#opts.isolateHome,
+			isolateHome: this.#opts.isolateHome
+				? {
+					...(typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {}),
+					stableTag: this.#homeTag,
+					keepOnExit: true,
+				}
+				: false,
 			leanAgent: lean,
 			extraEnv: this.#opts.extraEnv,
 			cwd: request.cwd,
@@ -815,10 +831,12 @@ export class AcpDriver implements TurnDriver {
 			onExit: (info) => this.#onConnectionExit(conn, info),
 		});
 		this.#conn = conn;
+		if (this.#opts.isolateHome) this.#homeOwner = conn;
 		this.#log("spawn", { bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin });
 		return conn
 			.start()
 			.then(() => {
+				if (conn.stagedHome) this.#stagedHome = conn.stagedHome;
 				this.#serverVersion = conn.serverVersion();
 				const info = conn.agentInfo as { name?: unknown; title?: unknown } | undefined;
 				this.#agentInfo = {
@@ -831,8 +849,27 @@ export class AcpDriver implements TurnDriver {
 			.catch((err) => {
 				// A server that spawned but failed the handshake (init timeout,
 				// auth hang) must not leak: it is detached, so it outlives pi.
-				this.#state = "dead";
-				this.#conn = undefined;
+				// Pre-spawn/exited failures already released in start(); live
+				// children release in #finish() on exit unless a queued retry
+				// claims #homeOwner first. If start() threw before staging a home
+				// (e.g. stageAgyHome failed), return cleanup ownership to the
+				// previous owner so the directory is not stranded.
+				if (this.#homeOwner === conn) {
+					if (!conn.stagedHome && prevHomeOwner && prevHomeOwner !== conn) {
+						this.#homeOwner = prevHomeOwner;
+						prevHomeOwner.releaseHomeOnExit();
+						if (prevHomeOwner.exited && this.#stagedHome) {
+							removeStagedAgyHome(this.#stagedHome);
+							this.#stagedHome = undefined;
+						}
+					} else {
+						conn.releaseHomeOnExit();
+					}
+				}
+				if (this.#conn === conn) {
+					this.#state = "dead";
+					this.#conn = undefined;
+				}
 				conn.kill();
 				this.#log("start-failed", { message: describe(err) });
 				throw err;
@@ -1202,6 +1239,25 @@ export class AcpDriver implements TurnDriver {
 
 	// --- TurnDriver surface ----------------------------------------------------
 
+	/** Fork a held session on the live connection without spawning one. */
+	async fork(sessionId: string, timeoutMs = 5_000): Promise<string | undefined> {
+		if (this.#active || !this.#conn?.alive || !this.#conn.holds(sessionId)) return undefined;
+		return await this.#conn.forkSession(sessionId, timeoutMs);
+	}
+
+	/** Remove this driver's staged home once no live turn needs it (quit). */
+	releaseHome(): void {
+		if (this.#conn) {
+			this.#conn.releaseHomeOnExit();
+		} else if (this.#stagedHome) {
+			// We remove the directory now; keep any still-dying prior child from
+			// deleting a freshly re-staged home if the driver respawns before exit.
+			this.#homeOwner?.keepHomeOnExit();
+			removeStagedAgyHome(this.#stagedHome);
+		}
+		this.#stagedHome = undefined;
+	}
+
 	async close(reason: "recycle" | "shutdown", cause?: string): Promise<void> {
 		this.#log(`close:${reason}${cause ? `:${cause}` : ""}`);
 		const turn = this.#active;
@@ -1216,6 +1272,7 @@ export class AcpDriver implements TurnDriver {
 			});
 		}
 		this.#conn?.abortAll(`driver ${reason}`);
+		if (reason === "shutdown") this.releaseHome();
 		this.#conn?.kill();
 		this.#conn = undefined;
 		this.#state = "dead";
