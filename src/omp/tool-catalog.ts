@@ -44,6 +44,19 @@ export function isOmpDefaultBuiltin(name: string): boolean {
 	return isOmpHost() && OMP_EXTRA_DEFAULT_TOOLS.has(name);
 }
 
+/** Strictly read-only OMP core file builtins eligible for MCP readOnlyHint.
+ *  OMP 19.4 reports builtins with source "builtin" and path "<builtin:NAME>". */
+const OMP_READ_ONLY_BUILTINS: ReadonlySet<string> = new Set(["read", "grep", "find", "glob"]);
+
+export function isOmpReadOnlyBuiltin(tool: OmpCatalogTool): boolean {
+	return (
+		isOmpHost() &&
+		tool.sourceInfo?.source === "builtin" &&
+		tool.sourceInfo.path === `<builtin:${tool.name}>` &&
+		OMP_READ_ONLY_BUILTINS.has(tool.name)
+	);
+}
+
 /** OMP builtins that rewrite OMP's own transcript or context window. agy
  *  keeps the conversation in its own store, so a bridged call would move
  *  pi's transcript out from under it. Builtins that only add to OMP's

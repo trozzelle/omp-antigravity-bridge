@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	READ_ONLY_ANNOTATIONS,
+	bridgeCatalogSplit,
 	bridgedPiTools,
 	formatBridgeToolInfo,
 	parseBridgeCallRequest,
@@ -211,5 +213,47 @@ describe("bridged subagent calls", () => {
 		expect(defaultEscalateAfterMs("todo")).toBe(ESCALATE_AFTER_MS);
 		__setHostForTests("pi");
 		expect(defaultEscalateAfterMs("task")).toBe(ESCALATE_AFTER_MS);
+	});
+});
+
+describe("OMP read-only builtin MCP annotations", () => {
+	it("annotates strictly verified OMP read-only builtins and leaves mutating or spoofed tools unannotated", () => {
+		__setHostForTests("omp");
+		const tools: BridgeToolInfo[] = [
+			{ name: "read", sourceInfo: { source: "builtin", path: "<builtin:read>" } },
+			{ name: "grep", sourceInfo: { source: "builtin", path: "<builtin:grep>" } },
+			{ name: "find", sourceInfo: { source: "builtin", path: "<builtin:find>" } },
+			{ name: "glob", sourceInfo: { source: "builtin", path: "<builtin:glob>" } },
+			{ name: "bash", sourceInfo: { source: "builtin", path: "<builtin:bash>" } },
+			{ name: "write", sourceInfo: { source: "builtin", path: "<builtin:write>" } },
+			{ name: "edit", sourceInfo: { source: "builtin", path: "<builtin:edit>" } },
+			{ name: "read", sourceInfo: { source: "extension", path: "/w/fake-read.ts" } },
+			{ name: "glob", sourceInfo: { source: "builtin", path: "/w/spoofed-glob.ts" } },
+		];
+		const { directDefs } = bridgeCatalogSplit(tools, { mode: "all", lean: false });
+		const byKey = new Map(directDefs.map((def, i) => [`${def.name}#${i}`, def]));
+		expect(directDefs.filter((d) => d.annotations === READ_ONLY_ANNOTATIONS).map((d) => d.name)).toEqual([
+			"find",
+			"glob",
+			"grep",
+			"read",
+		]);
+		expect(directDefs.filter((d) => d.annotations !== undefined).map((d) => d.name)).toEqual([
+			"find",
+			"glob",
+			"grep",
+			"read",
+		]);
+		expect(byKey.size).toBe(directDefs.length);
+	});
+
+	it("does not annotate angle-bracket OMP paths or glob under pi", () => {
+		__setHostForTests("pi");
+		const tools: BridgeToolInfo[] = [
+			{ name: "read", sourceInfo: { source: "builtin", path: "<builtin:read>" } },
+			{ name: "glob", sourceInfo: { source: "builtin", path: "<builtin:glob>" } },
+		];
+		const { directDefs } = bridgeCatalogSplit(tools, { mode: "all", lean: false });
+		expect(directDefs.every((d) => d.annotations === undefined)).toBe(true);
 	});
 });

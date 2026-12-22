@@ -2,7 +2,7 @@ import type { BridgeTools, Engine } from "./config.js";
 import { POLL_TOOL_NAME } from "./provider.js";
 import { ACTIVATE_SKILL_TOOL_NAME } from "./skills.js";
 import { OMP_APPROVAL_TOOL_NAME } from "./omp/approval-tool.js";
-import { isOmpDefaultBuiltin, isOmpHarnessTool, isOmpMcpTool, isOmpPiSideBuiltin } from "./omp/tool-catalog.js";
+import { isOmpDefaultBuiltin, isOmpHarnessTool, isOmpMcpTool, isOmpPiSideBuiltin, isOmpReadOnlyBuiltin } from "./omp/tool-catalog.js";
 import { toPlainJsonSchema } from "./omp/tool-schema.js";
 
 export interface BridgeToolInfo {
@@ -45,6 +45,7 @@ function compareCodepoint(a: string, b: string): number {
 }
 
 function isReadOnlyBuiltin(tool: BridgeToolInfo): boolean {
+	if (isOmpReadOnlyBuiltin(tool)) return true;
 	return (
 		tool.sourceInfo?.source === "builtin" &&
 		tool.sourceInfo.path === `builtin:${tool.name}` &&

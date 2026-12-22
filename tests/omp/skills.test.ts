@@ -140,4 +140,14 @@ describe("sessionSkills", () => {
 		// Custom prompt without a block: kept.
 		expect(sessionSkills(noCommands, scanRoot(), { systemPrompt: () => "custom" }).map((s) => s.name)).toEqual(["scanned"]);
 	});
+
+	test("sorts command-derived skills deterministically by codepoint", () => {
+		__setHostForTests("omp");
+		const unsorted = [
+			{ name: "skill:zeta", description: "Last", source: "skill", path: "/home/u/.omp/agent/skills/zeta/SKILL.md" },
+			{ name: "skill:alpha", description: "First", source: "skill", path: "/home/u/.omp/agent/skills/alpha/SKILL.md" },
+			{ name: "skill:Alpha", description: "Uppercase first in codepoint order", source: "skill", path: "/home/u/.omp/agent/skills/Alpha/SKILL.md" },
+		];
+		expect(skillsFromCommands(host(unsorted)).map((s) => s.name)).toEqual(["Alpha", "alpha", "zeta"]);
+	});
 });

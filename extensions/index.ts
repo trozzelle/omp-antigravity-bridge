@@ -58,6 +58,7 @@ import {
 	FAIL_REASON_AGENT_END,
 	isRoutinePreemptError,
 	preemptParkedTurnForCompaction,
+	preemptParkedTurnForEphemeral,
 	preemptParkedTurnOnAgentEnd,
 } from "../src/compaction-preempt.js";
 import { PollRunFolder, foldPollEvent } from "../src/poll-fold.js";
@@ -830,8 +831,20 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			);
 		}
 	});
-	pi.on("session_before_tree", (event) => {
+	pi.on("session_before_tree", async (event) => {
 		realmSession?.claim(event.signal);
+		if (!event.preparation?.userWantsSummary || event.signal?.aborted) return;
+		try {
+			await preemptParkedTurnForEphemeral(activeDriver(), roundTrips, {
+				log: (msg, data, level) => fileLog.log(msg, data, level ?? "info"),
+			});
+		} catch (err) {
+			fileLog.log(
+				"tree-preempt-error",
+				{ error: err instanceof Error ? err.message : String(err) },
+				"warn",
+			);
+		}
 	});
 	pi.on("session_before_fork", async (event, ctx) => {
 		const sm = ctx.sessionManager as {
