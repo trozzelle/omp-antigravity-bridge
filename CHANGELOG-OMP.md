@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: tested with agy 1.6.2 (docs)
 
 ## v1.23.12-omp.1 - 2026-12-22
 
