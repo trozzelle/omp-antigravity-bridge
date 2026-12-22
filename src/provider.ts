@@ -59,7 +59,7 @@ import path from "node:path";
 import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput } from "./diff-render.js";
 import { carrierScrubInfo, stageSyspromptAgent } from "./sysprompt-agent.js";
 import { buildImageNote, stagePromptImages } from "./prompt-images.js";
-import { FAIL_REASON_AGENT_END } from "./compaction-preempt.js";
+import { FAIL_REASON_AGENT_END, preemptParkedTurnForEphemeral } from "./compaction-preempt.js";
 import {
 	compactOmpUserMessageText,
 	contextSystemPrompt,
@@ -2193,6 +2193,9 @@ async function runTurnDriver(
 	// binding, never claim dead/stranded tool results, and never arm
 	// background watchers for throwaway turns.
 	const ephemeral = isEphemeralCall(context, options);
+	if (options?.cacheRetention === "none" && !options.signal?.aborted) {
+		await preemptParkedTurnForEphemeral(deps.driver, deps.roundTrips, { log: deps.log });
+	}
 	// A sync fallback that cannot resume the recorded conversation clears this
 	// (see the dispatch fallback): the digest flow then runs as if unbound.
 	let existing = ephemeral ? null : store.get(key);
@@ -2864,6 +2867,10 @@ async function runTurnDriver(
 					signal: options?.signal,
 				});
 			} catch (err) {
+				if (options?.signal?.aborted) {
+					finalize(stream, blocks, "aborted", "Operation aborted");
+					return;
+				}
 				const msg = err instanceof Error ? err.message : String(err);
 				// Never start a second dispatch if the driver already received input.
 				if (input || !canFallBack(err)) {
@@ -3392,6 +3399,10 @@ async function runTurnDriver(
 				} catch (err) {
 					// Release the claims so the next pass can retry the delivery.
 					for (const l of more) if (l.callId) deps.roundTrips.unclaim(l.callId);
+					if (options?.signal?.aborted) {
+						finalize(stream, blocks, "aborted", "Operation aborted");
+						return;
+					}
 					// A steer has no registry to re-arm, only the digest window: hold
 					// the watermark AND the boundary fingerprint at the first
 					// undelivered message, or the next turn reads the mismatched

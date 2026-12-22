@@ -52,7 +52,7 @@ export interface AcpConnectionOptions {
 	bin: string;
 	binArgs?: string[];
 	/** Native agy only: filter per-pid bridges out of inherited global MCP. */
-	isolateHome?: boolean | { geminiHome?: string; parentDir?: string; readOnlySide?: boolean };
+	isolateHome?: boolean | { geminiHome?: string; parentDir?: string; stableTag?: string; keepOnExit?: boolean; readOnlySide?: boolean };
 	/** Lean agent mode: stage this agent file into the isolated home and run
 	 *  agy with `--agent <name>`. Undefined = off (the default agent). The
 	 *  file must exist before spawn (an unknown --agent makes session/new
@@ -128,6 +128,7 @@ export class AcpConnection {
 	#rpc: JsonRpcSession | undefined;
 	#stderrTail = "";
 	#stagedHome: string | undefined;
+	#keepStagedHome = false;
 	#usageSeen = false;
 	/** Set ONLY by a parsed PromptResponse.usage; this gates estimate
 	 *  suppression. #usageSeen stays diagnostic: any usage-shaped frame trips
@@ -197,16 +198,18 @@ export class AcpConnection {
 		if (this.#opts.leanAgent && !this.#opts.isolateHome) {
 			throw new Error("lean agent mode requires an isolated home (isolateHome)");
 		}
+		let keepOnExit = false;
 		if (this.#opts.isolateHome) {
-			const home = typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {};
-			this.#stagedHome = stageAgyHome(home);
+			const isoOpts = typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {};
+			keepOnExit = isoOpts.keepOnExit === true;
+			this.#stagedHome = stageAgyHome(isoOpts);
 			// Deliver this session's approval gate group into the staged home:
 			// the ACP server honors hooks from config/hooks.json there (issue
 			// #18). No-op when the gate is off. A merge failure must not leak
 			// the staged home: release it and rethrow so the turn fails closed
 			// the same way a spawn failure does.
 			try {
-				if (!home.readOnlySide) mergeGateGroupIntoAcpHome(this.#stagedHome);
+				if (!isoOpts.readOnlySide) mergeGateGroupIntoAcpHome(this.#stagedHome);
 			} catch (err) {
 				this.#releaseHome();
 				throw err;
@@ -306,6 +309,7 @@ export class AcpConnection {
 		)) as Record<string, unknown> | undefined;
 		const info = result?.agentInfo;
 		if (typeof info === "object" && info !== null) this.agentInfo = info as Record<string, unknown>;
+		this.#keepStagedHome = keepOnExit;
 		this.#opts.log("initialized", { version: this.serverVersion() });
 	}
 
@@ -353,6 +357,30 @@ export class AcpConnection {
 	/** Forget a held session after a failure; the next touch reloads it. */
 	dropSession(sessionId: string): void {
 		this.#heldSessions.delete(sessionId);
+	}
+
+	/** True when this process already created or loaded `sessionId`. */
+	holds(sessionId: string): boolean {
+		return this.#heldSessions.has(sessionId);
+	}
+
+	/** Fork a held session via ACP `session/fork` (returns a fresh id persisted
+	 *  synchronously by agy). Never throws and never alters the selected session. */
+	async forkSession(sessionId: string, timeoutMs = 5_000): Promise<string | undefined> {
+		if (!this.alive || !this.#rpc || !this.#heldSessions.has(sessionId)) return undefined;
+		try {
+			const result = (await this.guarded("session/fork", { sessionId }, timeoutMs)) as
+				| Record<string, unknown>
+				| undefined;
+			const forked = result?.sessionId;
+			return typeof forked === "string" && forked.length > 0 ? forked : undefined;
+		} catch (err) {
+			this.#opts.log("session-fork-failed", {
+				sessionId,
+				error: err instanceof Error ? err.message : String(err),
+			});
+			return undefined;
+		}
 	}
 
 	async loadSession(sessionId: string, cwd: string): Promise<void> {
@@ -628,8 +656,16 @@ export class AcpConnection {
 		this.#opts.onExit({ code, signal, stderrTail: redactText(this.#stderrTail) });
 	}
 
+	get stagedHome(): string | undefined {
+		return this.#stagedHome;
+	}
+
+	releaseHomeOnExit(): void {
+		this.#keepStagedHome = false;
+	}
+
 	#releaseHome(): void {
-		if (this.#stagedHome) removeStagedAgyHome(this.#stagedHome);
+		if (this.#stagedHome && !this.#keepStagedHome) removeStagedAgyHome(this.#stagedHome);
 		this.#stagedHome = undefined;
 	}
 }
