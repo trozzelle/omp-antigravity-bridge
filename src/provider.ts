@@ -1399,9 +1399,11 @@ export class ToolRoundTrips {
 	#escalateAfterMs: number | ((name: string) => number);
 	#escalatedTimeoutMs: number | (() => number);
 	#preDispatchEscalateMs: number;
-	/** TurnHandles being drained by runTurnDriver: bridge/approval calls on
-	 *  these handles stay undispatched until consumeActivity emits toolUse. */
-	#trackedHandles = new WeakSet<TurnHandle>();
+	/** Active turns being drained by runTurnDriver, keyed by handle.outcome ??
+	 *  handle because AcpDriver and StreamDriver allocate fresh TurnHandle
+	 *  wrappers on every activeHandle read while sharing one turn.outcome
+	 *  promise per ActiveTurn. */
+	#trackedHandles = new WeakSet<object>();
 	#getDriver: () => TurnDriver;
 	#log: (s: string, d?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
 	/** Approval park controls (mcp-server handle). Assigned by the extension
@@ -1427,16 +1429,20 @@ export class ToolRoundTrips {
 		this.#preDispatchEscalateMs = opts.preDispatchEscalateMs ?? DELEGATION_ESCALATE_MS;
 	}
 
+	#dispatchKey(handle: TurnHandle): object {
+		return handle.outcome ?? handle;
+	}
+
 	/** Opt a live TurnHandle into queued-vs-dispatched tracking (called by
 	 *  drainTurn). Standalone unit tests that call onToolCall() on synthetic
 	 *  handles without drainTurn keep immediate-dispatch behavior. */
 	trackDispatchFor(handle: TurnHandle): void {
-		this.#trackedHandles.add(handle);
+		this.#trackedHandles.add(this.#dispatchKey(handle));
 	}
 
 	/** Release dispatch tracking once drainTurn finishes without parking. */
 	untrackDispatchFor(handle: TurnHandle): void {
-		this.#trackedHandles.delete(handle);
+		this.#trackedHandles.delete(this.#dispatchKey(handle));
 	}
 
 	/** Record that consumeActivity is emitting toolUse for callId into pi/OMP.
@@ -1613,7 +1619,7 @@ export class ToolRoundTrips {
 			name: call.name,
 			nativeName: native,
 			started: Date.now(),
-			dispatched: !this.#trackedHandles.has(handle),
+			dispatched: !this.#trackedHandles.has(this.#dispatchKey(handle)),
 			timer: setTimeout(() => {
 				this.#failApproval(
 					ticket,
@@ -1743,7 +1749,7 @@ export class ToolRoundTrips {
 			}, BRIDGE_TIMEOUT_MS);
 			const onAbort = () => this.#fail(callId, "agy disconnected before the tool result arrived");
 			signal.addEventListener("abort", onAbort, { once: true });
-			const dispatched = !this.#trackedHandles.has(handle);
+			const dispatched = !this.#trackedHandles.has(this.#dispatchKey(handle));
 			const entry: PendingRoundTrip = { kind: "bridge", name, resolve, reject, timer, onAbort, signal, dispatched };
 			const escalateAfterMs = this.#resolveEscalateAfterMs(name);
 			if (escalateAfterMs > 0) {

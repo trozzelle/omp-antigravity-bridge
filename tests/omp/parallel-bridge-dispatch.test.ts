@@ -35,26 +35,42 @@ const MODEL = {
 	maxTokens: 65_536,
 } as unknown as Model<Api>;
 
+interface ActiveSlot {
+	buffer: DriverActivity[];
+	wake: Array<() => void>;
+	closed: boolean;
+	outcome: Promise<TurnOutcome>;
+	resolveOutcome: (o: TurnOutcome) => void;
+	push: (a: DriverActivity) => void;
+	next: () => Promise<DriverActivity | null>;
+}
+
 class QueuedTurnDriver implements TurnDriver {
 	onTurnEnd: ((outcome: TurnOutcome) => void) | undefined = undefined;
-	#active: {
-		buffer: DriverActivity[];
-		wake: Array<() => void>;
-		closed: boolean;
-		resolveOutcome: (o: TurnOutcome) => void;
-		handle: TurnHandle;
-	} | null = null;
+	#active: ActiveSlot | null = null;
 	#onRun?: (h: TurnHandle) => void;
 
 	constructor(onRun?: (h: TurnHandle) => void) {
 		this.#onRun = onRun;
 	}
 
+	#makeHandle(a: ActiveSlot): TurnHandle {
+		// Mirror AcpDriver and StreamDriver: allocate a fresh TurnHandle wrapper
+		// on every run()/reentry()/activeHandle read while sharing one outcome
+		// promise per ActiveTurn.
+		return {
+			id: "turn-parallel",
+			outcome: a.outcome,
+			next: a.next,
+			pushExternal: a.push,
+		};
+	}
+
 	get state() {
 		return this.#active ? ("running" as const) : ("ready" as const);
 	}
 	get activeHandle(): TurnHandle | null {
-		return this.#active?.handle ?? null;
+		return this.#active && !this.#active.closed ? this.#makeHandle(this.#active) : null;
 	}
 	snapshot() {
 		return {
@@ -73,7 +89,7 @@ class QueuedTurnDriver implements TurnDriver {
 	}
 	kickIdle(): void {}
 	reentry(): TurnHandle | null {
-		return this.#active && !this.#active.closed ? this.#active.handle : null;
+		return this.#active && !this.#active.closed ? this.#makeHandle(this.#active) : null;
 	}
 	async run(): Promise<TurnHandle> {
 		const buffer: DriverActivity[] = [];
@@ -90,19 +106,14 @@ class QueuedTurnDriver implements TurnDriver {
 			wake = [];
 			for (const fn of w) fn();
 		};
-		const handle: TurnHandle = {
-			id: "turn-parallel",
-			next: async () => {
-				for (;;) {
-					if (buffer.length > 0) return buffer.shift()!;
-					if (closed) return null;
-					await new Promise<void>((r) => wake.push(r));
-				}
-			},
-			pushExternal: push,
-			outcome,
+		const next = async () => {
+			for (;;) {
+				if (buffer.length > 0) return buffer.shift()!;
+				if (closed) return null;
+				await new Promise<void>((r) => wake.push(r));
+			}
 		};
-		this.#active = {
+		const active = {
 			buffer,
 			get wake() {
 				return wake;
@@ -116,16 +127,20 @@ class QueuedTurnDriver implements TurnDriver {
 			set closed(v) {
 				closed = v;
 			},
+			outcome,
 			resolveOutcome,
-			handle,
+			push,
+			next,
 		};
-		setTimeout(() => this.#onRun?.(handle), 0);
+		this.#active = active;
+		const handle = this.#makeHandle(active);
+		setTimeout(() => this.#onRun?.(this.#makeHandle(active)), 0);
 		return handle;
 	}
 	finishTurn(text = "DONE"): void {
 		const a = this.#active;
 		if (!a || a.closed) return;
-		a.handle.pushExternal({ type: "text", delta: text });
+		a.push({ type: "text", delta: text });
 		a.closed = true;
 		const w = a.wake;
 		a.wake = [];
@@ -200,13 +215,23 @@ function toolCallsOf(msg: AssistantMessage): Array<{ id: string; name: string }>
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 let tmpDir: string;
+let stores: SessionStore[] = [];
+
+function makeStore(): SessionStore {
+	const store = new SessionStore(path.join(tmpDir, "sessions.json"));
+	stores.push(store);
+	return store;
+}
 
 beforeEach(() => {
 	__setHostForTests("omp");
 	tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-parallel-bridge-"));
+	stores = [];
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await Promise.all(stores.map((s) => s.flush()));
+	stores = [];
 	__setHostForTests(undefined);
 	fs.rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -218,18 +243,20 @@ describe("parallel bridged tool dispatch tracking", () => {
 		let rt!: ToolRoundTrips;
 
 		const driver = new QueuedTurnDriver(() => {
+			// Confirm production wrapper behavior: activeHandle returns fresh wrappers.
+			expect(driver.activeHandle).not.toBe(driver.activeHandle);
 			// agy 1.6.2 launches two parallel bridged calls in the same step:
-			// call-1 (task: 140ms window) and call-2 (read: 25ms window).
+			// call-1 (task: 350ms window) and call-2 (read: 80ms window).
 			call1Promise = rt.onToolCall("call-1", "task", { prompt: "work" }, new AbortController().signal);
 			call2Promise = rt.onToolCall("call-2", "read", { path: "a.txt" }, new AbortController().signal);
 		});
 		rt = new ToolRoundTrips(driver, undefined, {
-			escalateAfterMs: (name) => (name === "task" ? 140 : 25),
-			preDispatchEscalateMs: 300,
+			escalateAfterMs: (name) => (name === "task" ? 350 : 80),
+			preDispatchEscalateMs: 600,
 		});
 		driver.onTurnEnd = () => rt.failAll("turn ended");
 
-		const store = new SessionStore(path.join(tmpDir, "sessions.json"));
+		const store = makeStore();
 		const streamSimple = createStreamSimple({
 			entries: [{ id: MODEL.id, full: "gemini-4-hydrogen-medium" }],
 			store,
@@ -246,8 +273,8 @@ describe("parallel bridged tool dispatch tracking", () => {
 		expect(pass1.stopReason).toBe("toolUse");
 		expect(toolCallsOf(pass1)).toEqual([{ id: "call-1", name: "task" }]);
 
-		// Wait past call-2's 25ms ordinary-tool threshold while call-1 is still running.
-		await wait(55);
+		// Wait past call-2's 80ms ordinary-tool threshold while call-1 is still running.
+		await wait(120);
 		expect(rt.poll("call-1")).toBeUndefined();
 		expect(rt.poll("call-2")).toBeUndefined();
 
@@ -289,7 +316,7 @@ describe("parallel bridged tool dispatch tracking", () => {
 		});
 		driver.onTurnEnd = () => rt.failAll("antigravity turn ended with an unresolved pi tool call");
 
-		const store = new SessionStore(path.join(tmpDir, "sessions.json"));
+		const store = makeStore();
 		const streamSimple = createStreamSimple({
 			entries: [{ id: MODEL.id, full: "gemini-4-hydrogen-medium" }],
 			store,
@@ -350,7 +377,7 @@ describe("parallel bridged tool dispatch tracking", () => {
 		});
 		driver.onTurnEnd = () => rt.failAll("turn ended");
 
-		const store = new SessionStore(path.join(tmpDir, "sessions.json"));
+		const store = makeStore();
 		const streamSimple = createStreamSimple({
 			entries: [{ id: MODEL.id, full: "gemini-4-hydrogen-medium" }],
 			store,
@@ -395,7 +422,7 @@ describe("parallel bridged tool dispatch tracking", () => {
 		rt = new ToolRoundTrips(driver, undefined, { escalateAfterMs: 5_000 });
 		driver.onTurnEnd = () => rt.failAll("turn ended");
 
-		const store = new SessionStore(path.join(tmpDir, "sessions.json"));
+		const store = makeStore();
 		const streamSimple = createStreamSimple({
 			entries: [{ id: MODEL.id, full: "gemini-4-hydrogen-medium" }],
 			store,
@@ -438,7 +465,7 @@ describe("parallel bridged tool dispatch tracking", () => {
 			preDispatchEscalateMs: 30,
 		});
 
-		const store = new SessionStore(path.join(tmpDir, "sessions.json"));
+		const store = makeStore();
 		const streamSimple = createStreamSimple({
 			entries: [{ id: MODEL.id, full: "gemini-4-hydrogen-medium" }],
 			store,
@@ -459,6 +486,55 @@ describe("parallel bridged tool dispatch tracking", () => {
 		expect(rt.pendingIds).toEqual(["call-1"]);
 
 		// Clean up call-1 timer.
+		rt.dropPending("cleanup", { includeEscalated: true });
+	});
+
+	it("arms the shorter per-tool escalation clock once a queued sibling is dispatched", async () => {
+		let call1Promise!: Promise<BridgeCallResultShape | BridgeEscalation>;
+		let call2Promise!: Promise<BridgeCallResultShape | BridgeEscalation>;
+		let rt!: ToolRoundTrips;
+
+		const driver = new QueuedTurnDriver(() => {
+			call1Promise = rt.onToolCall("call-1", "task", {}, new AbortController().signal);
+			call2Promise = rt.onToolCall("call-2", "read", {}, new AbortController().signal);
+		});
+		rt = new ToolRoundTrips(driver, undefined, {
+			escalateAfterMs: (name) => (name === "task" ? 400 : 40),
+			preDispatchEscalateMs: 800,
+		});
+		driver.onTurnEnd = () => rt.failAll("turn ended");
+
+		const store = makeStore();
+		const streamSimple = createStreamSimple({
+			entries: [{ id: MODEL.id, full: "gemini-4-hydrogen-medium" }],
+			store,
+			driver,
+			acpDriver: driver,
+			engine: "acp",
+			roundTrips: rt,
+		});
+		const opts = { cwd: tmpDir, sessionId: "sess-6" } as unknown as SimpleStreamOptions;
+		const transcript: Message[] = [userMsg("run both")];
+
+		const pass1 = await drainMessage(streamSimple(MODEL, ctx(transcript), opts));
+		expect(toolCallsOf(pass1)).toEqual([{ id: "call-1", name: "task" }]);
+
+		// Stay past call-2's 40ms per-tool clock while queued: still unescalated.
+		await wait(70);
+		expect(rt.poll("call-2")).toBeUndefined();
+
+		// Dispatch call-2, then stall past its 40ms post-dispatch window (well
+		// below the 800ms pre-dispatch safety cap): call-2 must escalate now.
+		transcript.push(pass1, toolResultMsg("call-1", "task", "TASK_OK"));
+		const pass2 = await drainMessage(streamSimple(MODEL, ctx(transcript), opts));
+		expect(toolCallsOf(pass2)).toEqual([{ id: "call-2", name: "read" }]);
+		expect(((await call1Promise) as BridgeCallResultShape).content[0]?.text).toBe("TASK_OK");
+
+		const started = Date.now();
+		expect(await call2Promise).toEqual({ escalated: true, callId: "call-2", name: "read" });
+		expect(Date.now() - started).toBeLessThan(400);
+		expect(rt.poll("call-2")?.state).toBe("running");
+
 		rt.dropPending("cleanup", { includeEscalated: true });
 	});
 });
