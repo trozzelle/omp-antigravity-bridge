@@ -25,7 +25,7 @@ It uses your own Google account, so read the [terms of service](#terms-of-servic
 
   If `agy` is missing, the plugin offers to run Google's installer when you start OMP interactively. It looks for `agy` on `PATH`, or at `AGY_BIN`.
 
-Tested with OMP 19.8.6 and agy 1.6.1.
+Tested with OMP 19.8.9 and agy 1.6.1.
 
 ## Install
 
@@ -85,7 +85,7 @@ On OMP 19.8.2 and newer, `/btw` can look up an answer with OMP's `read`, `grep` 
 
 ### AskAntigravity
 
-Any model can call `AskAntigravity` to ask Gemini a one-off question. Each call runs a separate `agy -p` process, by default with model `gemini-4-hydrogen` and thinking `medium`. Change the defaults with `/agy model` and `/agy thinking`.
+Any model can call `AskAntigravity` to ask Gemini a one-off question. Each call runs a separate `agy -p` process, by default with model `gemini-helium` and thinking `medium`. Change the defaults with `/agy model` and `/agy thinking`.
 
 With `background: true` the call returns at once and the answer arrives later as a message. `/agy-stop` cancels a background run. Background runs aren't available in `-p` print mode.
 
