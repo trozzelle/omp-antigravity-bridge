@@ -299,14 +299,20 @@ export class AcpConnection {
 			this.#finish(detail, code, signal);
 		});
 
-		const result = (await this.request(
-			"initialize",
-			{
-				protocolVersion: 1,
-				clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-			},
-			INIT_TIMEOUT_MS,
-		)) as Record<string, unknown> | undefined;
+		let result: Record<string, unknown> | undefined;
+		try {
+			result = (await this.request(
+				"initialize",
+				{
+					protocolVersion: 1,
+					clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+				},
+				INIT_TIMEOUT_MS,
+			)) as Record<string, unknown> | undefined;
+		} catch (err) {
+			this.#releaseHome();
+			throw err;
+		}
 		const info = result?.agentInfo;
 		if (typeof info === "object" && info !== null) this.agentInfo = info as Record<string, unknown>;
 		this.#keepStagedHome = keepOnExit;
