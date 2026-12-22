@@ -139,7 +139,7 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 		if (fs.existsSync(instructions)) copyFileAtomic(instructions, stagedInstructions);
 		else if (existed) fs.rmSync(stagedInstructions, { force: true });
 
-		const stagedConfigNames = new Set<string>(["mcp_config.json"]);
+		const stagedConfigNames = new Set<string>(opts.readOnlySide ? ["mcp_config.json", "hooks.json"] : ["mcp_config.json"]);
 		if (fs.existsSync(globalConfigDir)) {
 			for (const entry of fs.readdirSync(globalConfigDir, { withFileTypes: true })) {
 				// Build side hooks as a new private file; a managed source may be read-only.
@@ -188,7 +188,7 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 				enabled: true,
 				PreToolUse: [{ matcher: `${GATED_AGY_TOOLS}|execute|run_workflow`, hooks: [{ type: "command", command }] }],
 			};
-			fs.writeFileSync(path.join(staged, "config", "hooks.json"), JSON.stringify(hooks), { mode: 0o600 });
+			writeFileAtomic(path.join(stagedConfigDir, "hooks.json"), JSON.stringify(hooks), 0o600);
 		}
 		return staged;
 	} catch (err) {

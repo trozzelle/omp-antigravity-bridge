@@ -797,7 +797,13 @@ export class AcpDriver implements TurnDriver {
 		const conn = new AcpConnection({
 			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
 			binArgs: lean ? [...(binArgs ?? []), "--agent", lean.name] : binArgs,
-			isolateHome: this.#opts.isolateHome ? { stableTag: this.#homeTag, keepOnExit: true } : false,
+			isolateHome: this.#opts.isolateHome
+				? {
+					...(typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {}),
+					stableTag: this.#homeTag,
+					keepOnExit: true,
+				}
+				: false,
 			leanAgent: lean,
 			extraEnv: this.#opts.extraEnv,
 			cwd: request.cwd,

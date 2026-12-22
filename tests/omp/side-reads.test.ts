@@ -76,14 +76,23 @@ it("returns only a live side read, never a write or another topic's result, and 
 	const first = new AbortController();
 	const signal = first.signal;
 	const messages = [reminder, question];
+	const globalCfg = path.join(dir, ".gemini", "config");
+	fs.mkdirSync(globalCfg, { recursive: true });
+	fs.writeFileSync(path.join(globalCfg, "mcp_config.json"), JSON.stringify({ mcpServers: { foreign: { command: "echo" } } }));
 	const stream = side.tryStream(model, ompContext({ messages }), { sessionId, signal })!;
-	expect(route.listTools().map(t => t.name)).toEqual(["read", "grep", "glob"]);
+	expect(route.listTools().map(t => t.name)).toEqual(["glob", "grep", "read"]);
 	active = ["read", "write"];
 	for (const name of ["grep", "write", "bridge_call_tool", "bridge_poll_result"]) {
 		const denied = await route.onToolCall("bad", name, {}, signal);
 		expect(denied.isError).toBe(true);
 	}
 	await vi.waitFor(() => expect(fs.readFileSync(path.join(dir, "log"), "utf8")).toContain("session/prompt"));
+	const homesDir = path.join(dir, "antigravity-bridge", "acp-homes");
+	const stagedHomes = fs.readdirSync(homesDir).filter((name) => name.startsWith(`acp-home-${process.pid}-`));
+	expect(stagedHomes).toHaveLength(1);
+	const stagedCfg = path.join(homesDir, stagedHomes[0]!, "config");
+	expect(JSON.parse(fs.readFileSync(path.join(stagedCfg, "mcp_config.json"), "utf8"))).toMatchObject({ mcpServers: {} });
+	expect(JSON.parse(fs.readFileSync(path.join(stagedCfg, "hooks.json"), "utf8"))).toHaveProperty("pi-bridge-side");
 	const pending = route.onToolCall("own", "read", { path: "note" }, signal);
 	const call = await stream.result();
 	expect(call.stopReason).toBe("toolUse");
