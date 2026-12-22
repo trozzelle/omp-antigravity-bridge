@@ -132,7 +132,7 @@ Without the gate, agy runs commands without asking, like every other tool in a y
 | `skipPermissions`: auto-approve agy's own permission prompts (needed headless) | `on` | `/agy permissions on\|off` | `AGY_SKIP_PERMISSIONS` |
 | `turnTimeoutMin`: cap on one turn, in minutes; pauses while OMP tools run | `0` (no cap) in the TUI, `20` headless | `/agy timeout <1-1440\|off>` | `AGY_TURN_TIMEOUT_MIN` |
 | `inactivityTimeoutMin`: fail a turn after this many minutes of silence | `5` | `/agy inactivity <1-1440\|off>` | `AGY_INACTIVITY_TIMEOUT_MIN` |
-| `defaultModel`: the `AskAntigravity` model, as an alias or an exact id | `gemini-4-hydrogen` | `/agy model flash\|pro\|gemini` | `AGY_DEFAULT_MODEL` |
+| `defaultModel`: the `AskAntigravity` model, as an alias or an exact id | `gemini-helium` | `/agy model flash\|pro\|gemini` | `AGY_DEFAULT_MODEL` |
 | `defaultThinking`: the `AskAntigravity` thinking level | `medium` | `/agy thinking low\|medium\|high\|xhigh` | `AGY_DEFAULT_THINKING` |
 | `approvals.gateMode`: `auto` (follow OMP's approval settings), `dedicated` (always on), `off` | `auto` | | `AGY_APPROVALS` |
 | `approvals.mode`: `inherit` (OMP's approval mode decides), `ask`, `allow`, `deny` | `inherit` | | `AGY_APPROVALS_MODE` |

@@ -310,7 +310,11 @@ export class AcpConnection {
 				INIT_TIMEOUT_MS,
 			)) as Record<string, unknown> | undefined;
 		} catch (err) {
-			this.#releaseHome();
+			// Release immediately only when the child never spawned (Bun rejects
+			// initialize via unwritable stdin before child.on("error") fires) or
+			// has already exited; a still-live child keeps its --gemini-dir until
+			// #finish() runs on exit (#keepStagedHome is still false).
+			if (this.#exited || !child.pid) this.#releaseHome();
 			throw err;
 		}
 		const info = result?.agentInfo;
