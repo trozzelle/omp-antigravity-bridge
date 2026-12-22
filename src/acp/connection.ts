@@ -666,6 +666,10 @@ export class AcpConnection {
 		this.#opts.onExit({ code, signal, stderrTail: redactText(this.#stderrTail) });
 	}
 
+	get exited(): boolean {
+		return this.#exited;
+	}
+
 	get stagedHome(): string | undefined {
 		return this.#stagedHome;
 	}

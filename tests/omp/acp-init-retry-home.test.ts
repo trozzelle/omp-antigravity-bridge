@@ -98,4 +98,41 @@ describe("AcpDriver failed-init staged home ownership", () => {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	}, 10_000);
+
+	test("close(recycle) + releaseHome + immediate respawn survives slow-dying prior child exit", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-recycle-release-"));
+		const logPath = path.join(dir, "acp.log");
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			isolateHome: { geminiHome: path.join(dir, ".gemini"), parentDir: path.join(dir, "staging") },
+			extraEnv: {
+				ACP_FAKE_SCENARIO: "happy",
+				ACP_FAKE_LOG: logPath,
+				ACP_FAKE_LOG_ARGV: "1",
+				ACP_FAKE_SLOW_DEATH_MS: "250",
+			},
+		});
+		fs.mkdirSync(path.join(dir, ".gemini", "config"), { recursive: true });
+		try {
+			const h1 = await driver.run({ cwd: dir, model: "gemini-4-hydrogen", effort: "low", mode: "accept-edits", skipPermissions: true, prompt: "one" });
+			assert.equal((await h1.outcome).status, "OK");
+			await driver.close("recycle", "session shutdown");
+			driver.releaseHome();
+			const h2 = await driver.run({ cwd: dir, model: "gemini-4-hydrogen", effort: "low", mode: "accept-edits", skipPermissions: true, prompt: "two" });
+			assert.equal((await h2.outcome).status, "OK");
+
+			// Wait past the first child's slow exit; it must not delete the respawned home.
+			await new Promise((r) => setTimeout(r, 450));
+			const dirs = readGeminiDirs(logPath);
+			assert.equal(dirs.length, 2);
+			assert.equal(dirs[0], dirs[1]);
+			assert.equal(fs.existsSync(dirs[1]!), true);
+		} finally {
+			await driver.close("shutdown");
+			driver.releaseHome();
+			await new Promise((r) => setTimeout(r, 350));
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	}, 10_000);
 });
