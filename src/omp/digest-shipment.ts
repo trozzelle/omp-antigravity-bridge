@@ -138,6 +138,7 @@ export interface DigestShipmentInput {
 	messageCount: number;
 	runStart: number;
 	compactionHandoff: boolean;
+	summaryOwed: boolean;
 	hasCompactionSummary: boolean;
 	compactionResume: boolean;
 	digestWanted: boolean;
@@ -181,9 +182,8 @@ export function shipDigestTurn(input: DigestShipmentInput): DigestShipmentResult
 	// transcript the bridge serialized).
 	const acpPrompt = input.engine === "acp" ? input.composePrompt("") : undefined;
 	const acpPromptBytes = acpPrompt === undefined ? 0 : Buffer.byteLength(acpPrompt, "utf8");
-	// (OMP) A fresh conversation behind a compaction knows only what the
-	// digest tells it: undefined for every other turn, and under pi.
-	const freshCompactionCap = ompFreshCompactionDigestCap({
+	// A deferred summary can exceed the ordinary per-turn cap even on a short retry.
+	const compactionCap = input.summaryOwed ? ACP_DIGEST_UNCAPPED : ompFreshCompactionDigestCap({
 		ephemeral: input.ephemeral,
 		bound: input.bound,
 		compactionHandoff: input.compactionHandoff,
@@ -194,7 +194,7 @@ export function shipDigestTurn(input: DigestShipmentInput): DigestShipmentResult
 		// A fresh conversation that knows only what the digest tells it
 		// gets the whole message, not the per-turn cap: a sync fallback,
 		// and (OMP) one behind a compaction.
-		(input.syncFreshFallback ? ACP_DIGEST_UNCAPPED : (freshCompactionCap ?? input.acpDigestMaxChars));
+		(input.syncFreshFallback ? ACP_DIGEST_UNCAPPED : (compactionCap ?? input.acpDigestMaxChars));
 	const acpMaxChars = acpPrompt === undefined ? null : input.acpDigest.chars(acpPromptBytes, acpCap);
 	const acpPromptFull = acpPrompt !== undefined && acpMaxChars === null;
 	// Only text past the budget risks agy's cut; text that fits but leaves
@@ -214,7 +214,7 @@ export function shipDigestTurn(input: DigestShipmentInput): DigestShipmentResult
 	const maxChars =
 		acpPrompt !== undefined
 			? acpMaxChars
-			: freshCompactionCap !== undefined
+			: compactionCap !== undefined
 				? streamJsonRoom > 0
 					? streamJsonRoom
 					: null

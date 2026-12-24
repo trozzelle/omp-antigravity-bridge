@@ -65,6 +65,7 @@ import {
 	contextSystemPrompt,
 	contextTools,
 	isOmpCompactionSummary,
+	isOmpNotebook,
 	isOmpSnapcompactSummary,
 	isOmpSummaryText,
 	isUserLikeRole,
@@ -662,9 +663,7 @@ export interface DigestResult {
 	 *  The caller must send them with the digest: its text says they are
 	 *  there. Absent when the digest carries no summary or a text-only one. */
 	summaryImages?: Array<{ data: string; mimeType: string }>;
-	/** The compaction summary has pages but the budget could not carry the
-	 *  line that points at them, so the digest leaves the summary out. The
-	 *  caller must not record it as delivered: a later turn with room ships it. */
+	/** The summary and its pages or notebook did not fit. Retry on a later turn. */
 	summaryDeferred?: boolean;
 }
 
@@ -688,6 +687,7 @@ export function buildContextDigestResult(
 	//    only when THIS summary has not shipped in a previous digest.
 	const compactionIdx = findLastCompactionIdx(messages);
 	let summaryPart: string | null = null;
+	let rollover = false;
 	let summaryImages: Array<{ data: string; mimeType: string }> = [];
 	let imageNote = "";
 	let summaryDeferred = false;
@@ -696,7 +696,9 @@ export function buildContextDigestResult(
 		if (!ompSameSummary(opts.seenSummaryId, compactionFingerprint(summaryMessage))) {
 			const rawSummary = blocksToText(summaryMessage.content);
 			({ summaryImages, imageNote } = ompPrepareSummaryImages(summaryMessage.content, rawSummary, opts.omitSummaryImages === true));
-			summaryPart = `[pi compaction summary]\n${imageNote}${stripCompactionWrapping(rawSummary)}`;
+			const body = stripCompactionWrapping(rawSummary);
+			summaryPart = `[pi compaction summary]\n${imageNote}${body}`;
+			rollover = isOmpHost() && body.startsWith("<context-window-rollover>");
 		}
 	}
 
@@ -719,7 +721,23 @@ export function buildContextDigestResult(
 			: opts.includeLast
 				? messages.length
 				: Math.max(0, messages.length - 1);
+	// An undelivered notebook can precede the watermark after a tight first turn.
+	let notebookIdx = -1;
+	if (rollover && summaryPart) {
+		for (let i = compactionIdx + 1; i < end; i++) {
+			const m = messages[i];
+			if (!isUserLikeRole(m.role)) continue;
+			const notes = blocksToText(m.content);
+			if (!isOmpNotebook(m.role, notes)) continue;
+			notebookIdx = i;
+			const combined = `${summaryPart}\n\n${notes}`;
+			summaryDeferred = maxChars > 0 && combined.length > maxChars;
+			summaryPart = summaryDeferred ? null : combined;
+			break;
+		}
+	}
 	for (let i = start; i < end; i++) {
+		if (i === notebookIdx) continue;
 		const m = messages[i];
 		if (m.role === "assistant") {
 			if (opts.bound !== false && m.provider === own) continue; // our own turn: already in agy's DB
@@ -3115,6 +3133,7 @@ async function runTurnDriver(
 					messageCount,
 					runStart: run.runStart,
 					compactionHandoff,
+					summaryOwed: compactionDelivery.summaryOwed,
 					hasCompactionSummary,
 					compactionResume,
 					digestWanted,
