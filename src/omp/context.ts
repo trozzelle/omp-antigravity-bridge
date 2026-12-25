@@ -59,6 +59,11 @@ export function isOmpSnapcompactSummary(text: string): boolean {
 	return isOmpHost() && stripOmpSystemReminders(text).trimStart().startsWith(OMP_SNAPCOMPACT_PREFIX);
 }
 
+/** The rollover summary is a fixed instruction. The actual notebook travels in a separate developer message. */
+export function isOmpNotebook(role: unknown, text: string): boolean {
+	return role === "developer" && isOmpHost() && text.trimStart().startsWith("<experimental-context-notes>");
+}
+
 /** True for the text of an OMP compaction or handoff summary message. */
 export function isOmpCompactionSummary(text: string): boolean {
 	if (!isOmpHost()) return false;

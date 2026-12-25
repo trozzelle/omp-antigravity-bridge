@@ -72,6 +72,7 @@ const reminder = (date = "2026-12-13") =>
 
 const SOFT_SUMMARY =
 	"Prior model work/tool state available.\nMUST build on prior work; NEVER duplicate prior work.\n\n<summary>\n## Goal\nShip the parser.\n</summary>";
+const ROLLOVER = "Prior model work/tool state available.\n\n<summary>\n<context-window-rollover>\nContinue from notes.\n</context-window-rollover>\n</summary>";
 const HANDOFF_SUMMARY =
 	"Context replaced. The <handoff> below is a handoff document a prior instance of you wrote from the full conversation.\n\n<handoff>\n## Goal\nShip the parser.\n</handoff>";
 const SNAP_PREAMBLE =
@@ -116,6 +117,46 @@ describe("OMP compaction summaries behind the system reminder", () => {
 		expect(res.text).not.toContain("system-reminder");
 		expect(res.text).not.toContain("[earlier user message]");
 		expect(res.windowStart).toBe(1);
+	});
+
+	it("keeps OMP's rollover notebook when the retained history exceeds the digest budget", () => {
+		const notes = "<experimental-context-notes>\nKeep the parser streaming.\n</experimental-context-notes>";
+		const messages = [
+			summaryMessage([text(ROLLOVER)]),
+			{ role: "developer", content: [text(notes)] },
+			ompUser(notes.replace("streaming", "buffered")),
+			ompAssistant("x".repeat(2_000)),
+			ompAssistant("Last result"),
+			ompUser("Continue"),
+		] as unknown as Message[];
+		const digest = buildContextDigestResult(messages, 0, { bound: false, maxChars: 512 });
+		expect(digest.text.length).toBeLessThanOrEqual(512);
+		expect(digest.text).toContain(notes);
+		expect(digest.text).not.toContain("buffered");
+		expect(digest.text).toContain("Last result");
+		expect(digest.windowEnd).toBe(messages.length - 1);
+		const full = buildContextDigestResult(messages, 0, { bound: false, maxChars: 4_000 });
+		expect(full.text.split(notes)).toHaveLength(2);
+	});
+
+	it("retries a deferred notebook past the watermark without replaying old turns", () => {
+		const notes = "<experimental-context-notes>\n" + "n".repeat(800) + "\n</experimental-context-notes>";
+		const messages = [
+			summaryMessage([text(ROLLOVER)]),
+			{ role: "developer", content: [text(notes)] },
+			ompAssistant("Old result"),
+			ompUser("Continue"),
+		] as unknown as Message[];
+		const small = buildContextDigestResult(messages, 0, { bound: false, maxChars: 512 });
+		expect(small.summaryDeferred).toBe(true);
+		expect(small.text).toContain("Old result");
+		expect(small.text).not.toContain("experimental-context-notes");
+		const retry = buildContextDigestResult(messages, 3, { bound: true, maxChars: 2_000 });
+		expect(retry.text).toContain(notes);
+		expect(retry.text).not.toContain("Old result");
+		expect(retry.summaryDeferred).toBeUndefined();
+		const seenSummaryId = compactionFingerprint(messages[0]!);
+		expect(buildContextDigestResult(messages, 3, { bound: true, seenSummaryId }).text).toBe("");
 	});
 
 	it("keeps the summary fingerprint when only the reminder's date changes", () => {
@@ -710,6 +751,21 @@ describe("a summary owed after the compaction rotation, with ordinary digests of
 		const third = await s.turn(tailMessages(ompUser("short"), ompAssistant("Reply two."), ompUser("more")));
 		expect(third.contextBlock?.text ?? "").not.toContain("HEAD-MARKER");
 		expect(third.images).toBeUndefined();
+	});
+
+	it("stream-json: retries a rollover notebook larger than the ordinary digest cap once", async () => {
+		setEnv("AGY_DIGEST", "off");
+		const s = session({ engine: "stream-json", rotated: true });
+		const notes = "<experimental-context-notes>\n" + "n".repeat(12_000) + "\n</experimental-context-notes>";
+		const messages = [summaryMessage([text(ROLLOVER)]), { role: "developer", content: [text(notes)] }, ompAssistant("Ready"), ompUser(userBytes(17_000))];
+		const first = await s.turn(messages);
+		expect(first.prompt).not.toContain("experimental-context-notes");
+		messages.push(ompAssistant("Reply one"), ompUser("short"));
+		const second = await s.turn(messages);
+		expect(second.prompt).toContain(notes);
+		expect(bytes(second.prompt)).toBeLessThanOrEqual(STREAM_JSON_PROMPT_CAP);
+		messages.push(ompAssistant("Reply two"), ompUser("more"));
+		expect((await s.turn(messages)).prompt).not.toContain("experimental-context-notes");
 	});
 
 	it("stream-json: a staging failure at the first turn leaves the summary for the next one", async () => {
