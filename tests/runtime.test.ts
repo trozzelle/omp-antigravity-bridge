@@ -403,7 +403,54 @@ test("late approval from a stalled session does not cross-route to another strea
 	assert.equal(decision.decision, "deny");
 	assert.match(decision.reason ?? "", /does not match the active antigravity turn/);
 
+	// session_id (alternative agy hook field) routes to its matching owner, and an
+	// identified approval is also rejected when the sole active member is unbound.
+	const bySessionId = await fetch(`http://127.0.0.1:${aStalled.handle.port}/approval`, {
+		method: "POST",
+		headers: { "content-type": "application/json", [TOKEN_HEADER]: aStalled.handle.realmToken },
+		body: JSON.stringify({
+			session_id: "conv-other",
+			toolCall: { name: "run_command", args: { CommandLine: "echo hi" } },
+		}),
+	});
+	assert.equal(bySessionId.status, 200);
+	assert.equal(seenOther.length, 1, "matching session_id routes to its owning session");
+
 	await sOther.leave();
+	const seenUnbound: string[] = [];
+	const sUnbound = realm.join({
+		sessionId: () => "sess-unbound",
+		streamSimple: makeStream("from-unbound"),
+		hasActiveTurn: () => true,
+		conversationId: () => undefined,
+	});
+	await sUnbound.attachBridge(
+		{
+			...makeDeps("t-unbound"),
+			onApproval: (ticket) => {
+				seenUnbound.push(ticket);
+			},
+		},
+		() => {},
+	);
+	const lateToUnbound = await fetch(`http://127.0.0.1:${aStalled.handle.port}/approval`, {
+		method: "POST",
+		headers: { "content-type": "application/json", [TOKEN_HEADER]: aStalled.handle.realmToken },
+		body: JSON.stringify({
+			session_id: "conv-stalled",
+			toolCall: { name: "run_command", args: { CommandLine: "echo late" } },
+		}),
+	});
+	assert.equal(lateToUnbound.status, 200);
+	const lateUnboundBody = (await lateToUnbound.json()) as { ticket: string };
+	assert.equal(seenUnbound.length, 0, "identified approval must never fall back to an unbound session");
+	const pollUnbound = await fetch(`http://127.0.0.1:${aStalled.handle.port}/approval/${lateUnboundBody.ticket}`, {
+		headers: { [TOKEN_HEADER]: aStalled.handle.realmToken },
+	});
+	const decisionUnbound = (await pollUnbound.json()) as { decision?: string };
+	assert.equal(decisionUnbound.decision, "deny");
+
+	await sUnbound.leave();
 	await sStalled.leave();
 });
 

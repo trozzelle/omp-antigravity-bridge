@@ -25,6 +25,7 @@ import path from "node:path";
 
 const ALLOW_OFFLOADED_READ = ${JSON.stringify(opts.allowOffloadedRead)};
 const BRAIN_DIRS = ${JSON.stringify(opts.allowedBrainDirs)};
+const MEDIA_EXT = /\\.(?:png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i;
 const allow = () => process.stdout.write(JSON.stringify({ decision: "allow" }) + "\\n");
 const deny = (reason) => process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\\n");
 
@@ -36,8 +37,16 @@ function isBridgeOwnMcpCall(name, args) {
 	return typeof server === "string" && /^pi-bridge(?:-\\d+)?$/.test(server);
 }
 
-function isWithinAllowedBrain(rawPath, cwd) {
-	if (typeof rawPath !== "string") return false;
+function extractConversationId(parsed) {
+	const raw = parsed?.conversationId ?? parsed?.conversation_id ?? parsed?.session_id;
+	if (typeof raw !== "string") return null;
+	const id = raw.trim();
+	if (!id || id === "." || id === ".." || /[\\\\/]/.test(id)) return null;
+	return id;
+}
+
+function isWithinAllowedConvMedia(rawPath, cwd, convId) {
+	if (!convId || typeof rawPath !== "string") return false;
 	const trimmed = rawPath.trim();
 	if (!trimmed || /^file:\\/\\//i.test(trimmed)) return false;
 	let resolved;
@@ -46,15 +55,26 @@ function isWithinAllowedBrain(rawPath, cwd) {
 	} catch {
 		return false;
 	}
+	if (!MEDIA_EXT.test(resolved)) return false;
 	for (const dir of BRAIN_DIRS) {
 		let base;
 		try {
-			base = fs.existsSync(dir) ? fs.realpathSync(dir) : path.resolve(dir);
+			const convDir = path.join(dir, convId);
+			if (!fs.existsSync(convDir)) continue;
+			base = fs.realpathSync(convDir);
 		} catch {
 			continue;
 		}
 		const rel = path.relative(base, resolved);
-		if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) return true;
+		if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+		const norm = rel.split(path.sep).join("/");
+		if (
+			/^\\.system_generated\\/steps\\/[^/]+\\/[^/]+$/.test(norm) ||
+			/^\\.tempmediaStorage\\/[^/]+$/.test(norm) ||
+			/^media\\/[^/]+$/.test(norm)
+		) {
+			return true;
+		}
 	}
 	return false;
 }
@@ -77,10 +97,11 @@ try {
 		allow();
 	} else if (ALLOW_OFFLOADED_READ && name === "read_file") {
 		const target = args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.path ?? args.file_path ?? args.filePath;
-		if (isWithinAllowedBrain(target, parsed?.cwd)) {
+		const convId = extractConversationId(parsed);
+		if (isWithinAllowedConvMedia(target, parsed?.cwd, convId)) {
 			allow();
 		} else {
-			deny("This side question allows read_file only for offloaded media resources; use pi-bridge tools for workspace reads");
+			deny("This side question allows read_file only for this conversation's offloaded media resources; use pi-bridge tools for workspace reads");
 		}
 	} else {
 		deny("This side question denies native tools; use the offered pi-bridge tools");

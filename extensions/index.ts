@@ -1105,6 +1105,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		log: fileLog.log.bind(fileLog),
 		driverLog: engine === "acp" ? acpLog : streamDriver.log,
 		gateUnavailable: () => gateUnavailable,
+		gateTools: () => (gateActive ? realm.approvalGateTools() : loadConfig().approvals.gateTools),
 	});
 
 	const joinRealm = (kind: SessionKind) =>

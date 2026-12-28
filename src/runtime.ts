@@ -353,13 +353,18 @@ class Realm implements BridgeRealm {
 			return target.bridge.onToolCall(callId, name, args, signal);
 		},
 		onApproval: (ticket, payload) => {
-			const conversationId = typeof payload.conversationId === "string" && payload.conversationId.length > 0 ? payload.conversationId : undefined;
-			const onApproval = this.#streaming(conversationId)?.bridge?.onApproval;
+			const rawConv =
+				typeof payload.conversationId === "string" && payload.conversationId.length > 0
+					? payload.conversationId
+					: typeof payload.session_id === "string" && payload.session_id.length > 0
+						? payload.session_id
+						: undefined;
+			const onApproval = this.#streaming(rawConv)?.bridge?.onApproval;
 			if (onApproval) {
 				onApproval(ticket, payload);
 				return;
 			}
-			this.#server?.approvals.resolve(ticket, { allow: false, reason: this.#unroutableApproval(conversationId) });
+			this.#server?.approvals.resolve(ticket, { allow: false, reason: this.#unroutableApproval(rawConv) });
 		},
 	};
 
@@ -367,13 +372,7 @@ class Realm implements BridgeRealm {
 		const open = [...this.#members].filter((m) => m.bridge && m.port.hasActiveTurn());
 		if (conversationId !== undefined) {
 			const owners = open.filter((m) => m.port.conversationId() === conversationId);
-			if (owners.length === 1) return owners[0];
-			if (owners.length > 1) return undefined;
-			// Fall back to a single streaming turn only when its conversationId
-			// is not yet known (initial turn before binding). Never cross-route
-			// an approval onto a turn bound to a different conversationId.
-			if (open.length === 1 && open[0].port.conversationId() === undefined) return open[0];
-			return undefined;
+			return owners.length === 1 ? owners[0] : undefined;
 		}
 		return open.length === 1 ? open[0] : undefined;
 	}

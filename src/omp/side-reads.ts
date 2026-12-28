@@ -22,6 +22,9 @@ export interface SideReadDeps extends OneshotProviderDeps {
 	attachSideReads: RealmSession["attachSideReads"];
 	/** Live authorized tools, including visibility and session hides. */
 	tools(): BridgeToolInfo[];
+	/** Effective approval gate coverage (matches realm.approvalGateTools when
+	 *  the approval gate is active, otherwise live config). */
+	gateTools?: () => "changes" | "all";
 }
 
 export interface SideReads {
@@ -84,12 +87,14 @@ export function createSideReads(deps: SideReadDeps): SideReads {
 			},
 		});
 		const cfg = loadConfig();
-		const denyNativeReads = cfg.approvals.gateTools === "all";
+		const effectiveGateTools = deps.gateTools?.() ?? cfg.approvals.gateTools;
+		const denyNativeReads = effectiveGateTools === "all";
+		// Snapshot authorized tools once so the staged side-guard hook and the
+		// lean-agent prompt always share identical permissions.
+		const authorizedNames = tools().map(tool => tool.name);
+		const allowOffloadedRead = deps.leanAgent && !denyNativeReads && authorizedNames.includes("read");
 		const readOnlySide = denyNativeReads || deps.leanAgent
-			? {
-				denyAllNative: true,
-				allowOffloadedRead: deps.leanAgent && !denyNativeReads && tools().some(tool => tool.name === "read"),
-			}
+			? { denyAllNative: true, allowOffloadedRead }
 			: true;
 		let driver: TurnDriver;
 		if (deps.engine === "acp") {
@@ -103,10 +108,9 @@ export function createSideReads(deps: SideReadDeps): SideReads {
 					name: "pi-bridge", type: "http", url: `http://127.0.0.1:${route.port}/mcp`,
 					headers: [{ name: TOKEN_HEADER, value: route.token }],
 				}] : [],
-				leanAgent: deps.leanAgent && route ? () => {
-					const names = tools().map(tool => tool.name);
-					return { name: LEAN_AGENT_NAME, body: sideReadLeanAgentBody(names, !denyNativeReads && names.includes("read")) };
-				} : undefined,
+				leanAgent: deps.leanAgent && route
+					? () => ({ name: LEAN_AGENT_NAME, body: sideReadLeanAgentBody(authorizedNames, allowOffloadedRead) })
+					: undefined,
 				log: deps.driverLog,
 			});
 		} else {
