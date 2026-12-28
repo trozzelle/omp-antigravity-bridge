@@ -52,7 +52,7 @@ async function runSilent(
 		}
 	})();
 	const outcome = await handle.outcome;
-	return { outcome, elapsed: Date.now() - started, events };
+	return { outcome, elapsed: Date.now() - started, events, driver };
 }
 
 describe("ACP idle stall with a native tool in flight", () => {
@@ -64,13 +64,16 @@ describe("ACP idle stall with a native tool in flight", () => {
 		assert.ok(!events.includes("stall-deferred"));
 	}, 15_000);
 
-	test("a pending native tool defers the stall up to the pending-tool cap", async () => {
-		const { outcome, elapsed, events } = await runSilent("tool-hang", 1_500);
+	test("a pending native tool defers the stall up to the pending-tool cap and cancels in place with retryable wording", async () => {
+		const { outcome, elapsed, events, driver } = await runSilent("tool-hang", 1_500);
 		assert.equal(outcome.status, "ERROR");
-		assert.match(outcome.error ?? "", /stalled/);
+		assert.equal(outcome.aborted, false);
+		assert.match(outcome.error ?? "", /ACP stalled: timed out after/);
 		assert.ok(elapsed >= 1_400, `stall fired after ${elapsed}ms, before the pending-tool cap`);
 		assert.ok(events.includes("stall-deferred"), "the deferral must be logged");
 		assert.ok(events.includes("stall"));
+		assert.equal(events.includes("kill"), false, "clean cancel at the deferral cap keeps the ACP process warm");
+		assert.equal(driver.snapshot().stats.recycles, 0);
 	}, 15_000);
 
 	test("completed invoke_subagent defers the stall up to the cap and lets the turn finish", async () => {

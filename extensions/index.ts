@@ -2196,7 +2196,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				const cur = live.inactivityTimeoutMin;
 				if (!val) {
 					ui?.notify(
-						`Inactivity stall cap: ${cur === 0 ? "off (no stall guard)" : `${cur}m`}. Usage: /agy inactivity <1-${MAX_TURN_CAP_MIN}|off>. Default: 5m.`,
+						`Inactivity stall cap: ${cur === 0 ? "off (no stall guard)" : `${cur}m`}. Usage: /agy inactivity <1-${MAX_TURN_CAP_MIN}|off>. Default: 10m.`,
 						"info",
 					);
 					return;
@@ -2883,7 +2883,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "inactivity-cap",
 			label: "Inactivity stall cap",
 			description:
-				"Minutes of silence before the bridge kills a turn as stalled. Default: 5. 0 disables; 1-1440 enables. Free type via /agy inactivity <minutes|off> or config.json. Takes effect next turn.",
+				"Minutes of silence before the bridge fails a turn as stalled. Default: 10. 0 disables; 1-1440 enables. Free type via /agy inactivity <minutes|off> or config.json. Takes effect next turn.",
 			currentValue: String(config.inactivityTimeoutMin),
 			values: ["0", "5", "10", "15", "30", "60"],
 		},

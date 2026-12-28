@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: update `/agy inactivity` help copy, settings picker text, and README defaults for the 10-minute inactivity timeout and `read_file` in lean-agent mode, and verify deferred ACP stalls cancel in place with retryable wording (settings, docs)
 
 ## v1.24.5-omp.1 - 2026-12-28
 
