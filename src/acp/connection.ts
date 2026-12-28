@@ -92,9 +92,10 @@ export interface AcpConnectionOptions {
 	extraStagedHooks?: (stagedHome: string) => void;
 	/** Permission policy for session/request_permission, evaluated per request:
 	 *  "auto" selects the first allow option; "deny" consults the human
-	 *  handler (parking) or fail-closes to the first reject option. Absent =
+	 *  handler (parking) or fail-closes to the first reject option; "cancel"
+	 *  cancels synchronously without consulting memory or the handler. Absent =
 	 *  deny (fail closed). */
-	permissions?: () => "auto" | "deny";
+	permissions?: () => "auto" | "deny" | "cancel";
 	/** Human gate for "deny"-policy turns. The request is PARKED: the JSON-RPC
 	 *  reply waits until the handler settles. The returned optionId is
 	 *  validated against the server's options; undefined/null deny. Absent =
@@ -644,6 +645,10 @@ export class AcpConnection {
 		const allow = options.find((o) => typeof o.kind === "string" && o.kind.startsWith("allow"));
 	const denyId = options.find((o) => typeof o.kind === "string" && o.kind.startsWith("reject"))?.optionId;
 		const policy = this.#opts.permissions?.() ?? "deny";
+		if (policy === "cancel") {
+			this.#opts.log("permission", { optionId: undefined, policy, tool: permissionToolIdentity(params) });
+			return Promise.resolve({ outcome: { outcome: "cancelled" } });
+		}
 		if (policy === "auto") {
 			const chosen = (allow ?? options[0])?.optionId;
 			this.#opts.log("permission", { optionId: chosen, policy, tool: permissionToolIdentity(params) });

@@ -309,7 +309,8 @@ export class AcpDriver implements TurnDriver {
 	 *  turn must not inherit this park's accounting. */
 	async #parkForPermission(req: AcpPermissionRequest): Promise<string | null | undefined> {
 		const t = this.#active;
-		const parked = t !== undefined && !t.closed;
+		if (!t || t.closed || t.stalled !== undefined || t.aborted) return undefined;
+		const parked = true;
 		if (parked) {
 			t.parks += 1;
 			this.#clearIdle(t);
@@ -331,7 +332,8 @@ export class AcpDriver implements TurnDriver {
 
 	async #parkForElicitation(req: AcpElicitationRequest, signal?: AbortSignal): Promise<AcpElicitationResponse> {
 		const t = this.#active;
-		const parked = t !== undefined && !t.closed;
+		if (!t || t.closed || t.stalled !== undefined || t.aborted) return { action: "cancel" };
+		const parked = true;
 		if (parked) {
 			t.parks += 1;
 			this.#clearIdle(t);
@@ -936,10 +938,13 @@ export class AcpDriver implements TurnDriver {
 			// approval gate is active; then (and for non-skip turns) a standing
 			// policy decides (approvals.mode allow widens to auto), everything
 			// else goes to the human handler or denies.
-			permissions: () =>
-				this.#active?.request.skipPermissions && !this.#opts.gateActive?.()
+			permissions: () => {
+				const t = this.#active;
+				if (!t || t.closed || t.stalled !== undefined || t.aborted) return "cancel";
+				return t.request.skipPermissions && !this.#opts.gateActive?.()
 					? "auto"
-					: (this.#opts.permissionPolicy?.() ?? "deny"),
+					: (this.#opts.permissionPolicy?.() ?? "deny");
+			},
 			onPermissionRequest: this.#opts.onPermissionRequest
 				? (req) => this.#parkForPermission(req)
 				: undefined,

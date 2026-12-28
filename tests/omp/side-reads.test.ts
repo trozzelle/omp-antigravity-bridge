@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { McpBridgeDeps } from "../../src/mcp-server.ts";
 import { __setHostForTests } from "../../src/omp/host.ts";
-import { createSideReads, type SideReads } from "../../src/omp/side-reads.ts";
+import { createSideReads, sideReadLeanAgentBody, type SideReads } from "../../src/omp/side-reads.ts";
 import { SessionStore } from "../../src/sessions.ts";
 import { model, ompContext, ompDeveloper, ompToolResult, ompUser } from "./fixtures/omp-context.ts";
 
@@ -109,4 +109,39 @@ it("returns only a live side read, never a write or another topic's result, and 
 	expect((await continuation.result()).stopReason).toBe("aborted");
 	expect(store.get("sid:main@acp")?.conversationId).toBe("main-bound");
 	expect(store.get(`sid:${sessionId}@acp`)).toBeNull();
+});
+
+it("scopes lean-agent /btw prompt to authorized side-read tools and offloaded read_file links", async () => {
+	expect(sideReadLeanAgentBody(["grep", "glob"])).toContain('Only grep, glob via call_mcp_tool on "pi-bridge"');
+	expect(sideReadLeanAgentBody(["grep", "glob"])).not.toContain("Only read,");
+	expect(sideReadLeanAgentBody(["grep", "glob"])).toContain("use read_file only for offloaded resources");
+	expect(sideReadLeanAgentBody([])).toContain('No workspace tools are available on "pi-bridge"');
+
+	active = ["grep", "glob", "write"];
+	const leanSide = createSideReads({
+		bin: path.join(dir, "agy"),
+		store,
+		engine: "acp",
+		leanAgent: true,
+		entries: [{ id: model.id, full: model.id }],
+		log: () => {},
+		attachSideReads: (deps) => ({ port: 12345, token: "test-side-lean", remove: () => {} }),
+		tools: () => active.map((name) => ({ name, sourceInfo: { source: "builtin" } })),
+	});
+	const abort = new AbortController();
+	try {
+		const stream = leanSide.tryStream(model, ompContext({ messages: [reminder, question] }), { sessionId: `${sessionId}-lean`, signal: abort.signal })!;
+		await vi.waitFor(() => expect(fs.readFileSync(path.join(dir, "log"), "utf8")).toContain("session/prompt"));
+		const homesDir = path.join(dir, "antigravity-bridge", "acp-homes");
+		const stagedHome = fs.readdirSync(homesDir).find((name) => name.startsWith(`acp-home-${process.pid}-`));
+		expect(stagedHome).toBeTruthy();
+		const agentMd = fs.readFileSync(path.join(homesDir, stagedHome!, "config", "agents", "pi-bridge-lean", "agent.md"), "utf8");
+		expect(agentMd).toContain("tools: [read_file]");
+		expect(agentMd).toContain('Only grep, glob via call_mcp_tool on "pi-bridge"');
+		expect(agentMd).toContain("use read_file only for offloaded resources");
+		abort.abort();
+		expect((await stream.result()).stopReason).toBe("aborted");
+	} finally {
+		await leanSide.close();
+	}
 });

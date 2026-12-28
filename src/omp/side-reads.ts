@@ -29,6 +29,20 @@ export interface SideReads {
 	close(): Promise<void>;
 }
 
+/** Lean-agent body for `/btw` side-read turns: names only the actually
+ *  authorized read-only tools on `"pi-bridge"` and scopes native `read_file`
+ *  (declared in leanAgentMd for agy 1.6.4+) strictly to offloaded `file://`
+ *  tool-result links. */
+export function sideReadLeanAgentBody(toolNames: readonly string[]): string {
+	const available = toolNames.length > 0
+		? `Only ${toolNames.join(", ")} via call_mcp_tool on "pi-bridge" are available for workspace reads.`
+		: 'No workspace tools are available on "pi-bridge" for this side question.';
+	return [
+		`Answer the side question. ${available}`,
+		'When a tool result says a resource was offloaded to a file:// link (large images are), call read_file with the local path (without the file:// prefix) to view it; use read_file only for offloaded resources, and keep workspace reads on the "pi-bridge" tools above.',
+	].join(" ");
+}
+
 function readSlate(context: TranscriptContext): Set<string> | undefined {
 	for (let i = context.messages.length - 1; i >= 0; i--) {
 		const message = context.messages[i];
@@ -81,7 +95,7 @@ export function createSideReads(deps: SideReadDeps): SideReads {
 					name: "pi-bridge", type: "http", url: `http://127.0.0.1:${route.port}/mcp`,
 					headers: [{ name: TOKEN_HEADER, value: route.token }],
 				}] : [],
-				leanAgent: deps.leanAgent && route ? () => ({ name: LEAN_AGENT_NAME, body: 'Answer the side question. Only read, grep and glob via call_mcp_tool on "pi-bridge" are available.' }) : undefined,
+				leanAgent: deps.leanAgent && route ? () => ({ name: LEAN_AGENT_NAME, body: sideReadLeanAgentBody(tools().map(tool => tool.name)) }) : undefined,
 				log: deps.driverLog,
 			});
 		} else {

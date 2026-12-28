@@ -5,6 +5,8 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 ## Unreleased
 
 - omp: update `/agy inactivity` help copy, settings picker text, and README defaults for the 10-minute inactivity timeout and `read_file` in lean-agent mode, and verify deferred ACP stalls cancel in place with retryable wording (settings, docs)
+- omp: fail-close late ACP `session/request_permission` and `elicitation/create` requests arriving during idle-stall cancel grace or abort so they cannot auto-approve, use cached `allow_always` memory, or open orphaned UI dialogs (acp) [upstreamable]
+- omp: scope the `/btw` side-read lean-agent prompt to the actually authorized tools and offloaded `file://` `read_file` links (side-reads)
 
 ## v1.24.5-omp.1 - 2026-12-28
 
