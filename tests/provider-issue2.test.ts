@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { normalizeContext, type Api, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
 import { ToolRoundTrips, createStreamSimple } from "../src/provider.ts";
 import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.ts";
 import { SessionStore } from "../src/sessions.ts";
@@ -145,7 +146,7 @@ test("poisoned resumed conversation: deadline with no result clears the binding"
 	const poisoned: TurnOutcome = {
 		status: "ERROR",
 		response: "",
-		error: "agy stalled for 5m with no output",
+		error: "agy stalled: timed out after 10m with no output",
 		finished: true,
 		aborted: false,
 		conversationId: "conv-dead",
@@ -161,6 +162,12 @@ test("poisoned resumed conversation: deadline with no result clears the binding"
 		const t2 = await runTurn(h, "turn two");
 		assert.equal(t2.type, "error");
 		assert.match(t2.message ?? "", /fresh conversation/);
+		assert.match(t2.message ?? "", /timed out/i);
+		assert.equal(
+			isRetryableAssistantError({ stopReason: "error", errorMessage: t2.message } as never),
+			true,
+			"resumed stream-json stall must stay retryable after clearing the dead binding",
+		);
 		// Turn 3 must NOT resume conv-dead: the binding was cleared.
 		await runTurn(h, "turn three");
 		assert.equal(h.seen.opts?.conversationId ?? null, null);

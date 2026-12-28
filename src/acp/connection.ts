@@ -72,7 +72,7 @@ export interface AcpConnectionOptions {
 	bin: string;
 	binArgs?: string[];
 	/** Native agy only: filter per-pid bridges out of inherited global MCP. */
-	isolateHome?: boolean | { geminiHome?: string; parentDir?: string; stableTag?: string; keepOnExit?: boolean; shouldKeepHome?: () => boolean; readOnlySide?: boolean };
+	isolateHome?: boolean | { geminiHome?: string; parentDir?: string; stableTag?: string; keepOnExit?: boolean; shouldKeepHome?: () => boolean; readOnlySide?: boolean | { denyAllNative?: boolean; allowOffloadedRead?: boolean } };
 	/** Lean agent mode: stage this agent file into the isolated home and run
 	 *  agy with `--agent <name>`. Undefined = off (the default agent). The
 	 *  file must exist before spawn (an unknown --agent makes session/new
@@ -95,7 +95,7 @@ export interface AcpConnectionOptions {
 	 *  handler (parking) or fail-closes to the first reject option; "cancel"
 	 *  cancels synchronously without consulting memory or the handler. Absent =
 	 *  deny (fail closed). */
-	permissions?: () => "auto" | "deny" | "cancel";
+	permissions?: (sessionId?: string) => "auto" | "deny" | "cancel";
 	/** Human gate for "deny"-policy turns. The request is PARKED: the JSON-RPC
 	 *  reply waits until the handler settles. The returned optionId is
 	 *  validated against the server's options; undefined/null deny. Absent =
@@ -644,7 +644,12 @@ export class AcpConnection {
 		const options = Array.isArray(params?.options) ? params.options : [];
 		const allow = options.find((o) => typeof o.kind === "string" && o.kind.startsWith("allow"));
 	const denyId = options.find((o) => typeof o.kind === "string" && o.kind.startsWith("reject"))?.optionId;
-		const policy = this.#opts.permissions?.() ?? "deny";
+		const reqSessionId = typeof params?.sessionId === "string" && params.sessionId.length > 0 ? params.sessionId : undefined;
+		if (reqSessionId && this.#updateSessionId && reqSessionId !== this.#updateSessionId) {
+			this.#opts.log("permission", { optionId: undefined, policy: "session-mismatch", sessionId: reqSessionId, tool: permissionToolIdentity(params) });
+			return Promise.resolve({ outcome: { outcome: "cancelled" } });
+		}
+		const policy = this.#opts.permissions?.(reqSessionId) ?? "deny";
 		if (policy === "cancel") {
 			this.#opts.log("permission", { optionId: undefined, policy, tool: permissionToolIdentity(params) });
 			return Promise.resolve({ outcome: { outcome: "cancelled" } });

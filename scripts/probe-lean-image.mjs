@@ -88,7 +88,7 @@ const bridge = await startMcpServer({
 	listTools: () => [
 		{
 			name: "image_probe",
-			description: "Return the test image (green left half, yellow right half). Argument size: small or large.",
+			description: "Return a two-tone test image. Argument size: small or large.",
 			inputSchema: { type: "object", properties: { size: { type: "string" } }, required: ["size"] },
 		},
 	],

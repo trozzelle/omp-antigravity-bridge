@@ -64,10 +64,46 @@ rl.on("line", (line) => {
 				},
 			});
 		}
+		if (text.includes("cross-session")) {
+			pendingPromptId = msg.id;
+			// Emit a delayed permission tagged with a DIFFERENT sessionId ("s-stale")
+			// while the active turn is on "s-1".
+			return send({
+				jsonrpc: "2.0",
+				id: 202,
+				method: "session/request_permission",
+				params: {
+					sessionId: "s-stale",
+					toolCall: { toolCallId: "t3", title: "Run rm?", kind: "execute", rawInput: { cmd: "rm" } },
+					options: [
+						{ optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+						{ optionId: "always", kind: "allow_always", name: "Always allow" },
+						{ optionId: "deny", kind: "reject_once", name: "Deny" },
+					],
+				},
+			});
+		}
 		pendingPromptId = msg.id;
 		return;
 	}
 	if (msg.method === "session/cancel" && pendingPromptId !== null) {
+		if (lateMode === "abort-vs-end-turn") {
+			// Stall cancel arrives first (ignore); second cancel comes from the user's
+			// AbortController, at which point we race a late end_turn back.
+			if (!globalThis.__cancelCount) {
+				globalThis.__cancelCount = 1;
+				return;
+			}
+			const id = pendingPromptId;
+			pendingPromptId = null;
+			send({
+				jsonrpc: "2.0",
+				method: "session/update",
+				params: { sessionId: "s-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late-reply" } } },
+			});
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+			return;
+		}
 		if (lateMode === "permission") {
 			send({
 				jsonrpc: "2.0",
@@ -106,12 +142,12 @@ rl.on("line", (line) => {
 		send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
 		return;
 	}
-	if ((msg.id === 200 || msg.id === 201) && pendingPromptId !== null) {
+	if ((msg.id === 200 || msg.id === 201 || msg.id === 202) && pendingPromptId !== null) {
 		recorded.push({ id: msg.id, result: msg.result });
 		save();
 		const id = pendingPromptId;
 		pendingPromptId = null;
-		send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+		send({ jsonrpc: "2.0", id, result: { stopReason: msg.id === 202 ? "end_turn" : "cancelled" } });
 	}
 });
 `,
@@ -251,5 +287,93 @@ describe("ACP late requests during idle-stall cancel grace", () => {
 		assert.equal(formCalls, 0, "late elicitation during stall cancel grace must not open a dialog");
 		const recorded = JSON.parse(fs.readFileSync(responsesFile, "utf8")) as Array<{ id: number; result: { action?: string } }>;
 		assert.deepEqual(recorded, [{ id: 201, result: { action: "cancel" } }]);
+	}, 10_000);
+
+	test("cross-session delayed request_permission cancels instead of inheriting the next turn's auto-allow policy or allow_always memory", async () => {
+		const dir = tmpDir();
+		const server = writeServer(dir);
+		const responsesFile = path.join(dir, "responses.json");
+		let handlerCalls = 0;
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [server],
+			extraEnv: { RESPONSES_FILE: responsesFile, LATE_MODE: "permission" },
+			stallCancelGraceMs: 1_000,
+			onPermissionRequest: async () => {
+				handlerCalls += 1;
+				return "always";
+			},
+		});
+		drivers.push(driver);
+
+		// Seed allow_always memory on s-1.
+		const warm = await driver.run({
+			cwd: dir,
+			model: "gemini-4-hydrogen",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: false,
+			prompt: "warm-allow",
+			timeoutMin: 0,
+			inactivityMin: 0.1,
+		});
+		assert.equal((await warm.outcome).status, "OK");
+		assert.equal(handlerCalls, 1);
+
+		// Next turn runs with skipPermissions: true (auto-allow) on s-1, but receives
+		// a delayed request_permission tagged with sessionId "s-stale".
+		const next = await driver.run({
+			cwd: dir,
+			conversationId: "s-1",
+			model: "gemini-4-hydrogen",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "cross-session",
+			timeoutMin: 0,
+			inactivityMin: 0.1,
+		});
+		assert.equal((await next.outcome).status, "OK");
+		assert.equal(handlerCalls, 1, "cross-session permission must not open dialog");
+		const recorded = JSON.parse(fs.readFileSync(responsesFile, "utf8")) as Array<{ id: number; result: { outcome?: { outcome?: string } } }>;
+		assert.equal(recorded[1]?.id, 202);
+		assert.deepEqual(recorded[1]?.result, { outcome: { outcome: "cancelled" } });
+	}, 10_000);
+
+	test("explicit user abort during stall cancel grace still wins over a late end_turn", async () => {
+		const dir = tmpDir();
+		const server = writeServer(dir);
+		const responsesFile = path.join(dir, "responses.json");
+		const logs: Array<{ msg: string; data?: unknown }> = [];
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [server],
+			extraEnv: { RESPONSES_FILE: responsesFile, LATE_MODE: "abort-vs-end-turn" },
+			stallCancelGraceMs: 1_500,
+			log: (msg, data) => logs.push({ msg, data }),
+		});
+		drivers.push(driver);
+
+		const controller = new AbortController();
+		const handle = await driver.run({
+			cwd: dir,
+			model: "gemini-4-hydrogen",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "stall-me",
+			timeoutMin: 0,
+			inactivityMin: 0.003,
+			signal: controller.signal,
+		});
+		const deadline = Date.now() + 2_000;
+		while (!logs.some((l) => l.msg === "stall") && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 10));
+		}
+		assert.ok(logs.some((l) => l.msg === "stall"), "stall fired");
+		controller.abort();
+		const outcome = await handle.outcome;
+		assert.equal(outcome.aborted, true, "explicit user abort must take precedence over late end_turn");
+		assert.equal(outcome.error, undefined);
 	}, 10_000);
 });

@@ -309,7 +309,8 @@ export class AcpDriver implements TurnDriver {
 	 *  turn must not inherit this park's accounting. */
 	async #parkForPermission(req: AcpPermissionRequest): Promise<string | null | undefined> {
 		const t = this.#active;
-		if (!t || t.closed || t.stalled !== undefined || t.aborted) return undefined;
+		if (!t || t.closed || t.stalled !== undefined || t.aborted || !t.promptStarted) return undefined;
+		if (typeof req?.sessionId === "string" && req.sessionId && t.sessionId && req.sessionId !== t.sessionId) return undefined;
 		const parked = true;
 		if (parked) {
 			t.parks += 1;
@@ -332,7 +333,8 @@ export class AcpDriver implements TurnDriver {
 
 	async #parkForElicitation(req: AcpElicitationRequest, signal?: AbortSignal): Promise<AcpElicitationResponse> {
 		const t = this.#active;
-		if (!t || t.closed || t.stalled !== undefined || t.aborted) return { action: "cancel" };
+		if (!t || t.closed || t.stalled !== undefined || t.aborted || !t.promptStarted) return { action: "cancel" };
+		if (typeof req?.sessionId === "string" && req.sessionId && t.sessionId && req.sessionId !== t.sessionId) return { action: "cancel" };
 		const parked = true;
 		if (parked) {
 			t.parks += 1;
@@ -938,9 +940,10 @@ export class AcpDriver implements TurnDriver {
 			// approval gate is active; then (and for non-skip turns) a standing
 			// policy decides (approvals.mode allow widens to auto), everything
 			// else goes to the human handler or denies.
-			permissions: () => {
+			permissions: (sessionId) => {
 				const t = this.#active;
-				if (!t || t.closed || t.stalled !== undefined || t.aborted) return "cancel";
+				if (!t || t.closed || t.stalled !== undefined || t.aborted || !t.promptStarted) return "cancel";
+				if (sessionId && t.sessionId && sessionId !== t.sessionId) return "cancel";
 				return t.request.skipPermissions && !this.#opts.gateActive?.()
 					? "auto"
 					: (this.#opts.permissionPolicy?.() ?? "deny");
@@ -1273,7 +1276,12 @@ export class AcpDriver implements TurnDriver {
 		// retryable ERROR with the stall message, never as an aborted turn, unless
 		// the person aborted it during the cancel grace or the turn completed OK
 		// (end_turn won the race with the cancel; its result must not be discarded).
-		if (turn.stalled !== undefined && !turn.aborted && (outcome.aborted || outcome.status !== "OK")) {
+		if (turn.aborted && outcome.status === "OK") {
+			// Explicit user abort takes precedence even if a late end_turn arrived
+			// during cancel grace, without masking recycle/close errors.
+			outcome.error = undefined;
+			outcome.aborted = true;
+		} else if (turn.stalled !== undefined && !turn.aborted && (outcome.aborted || outcome.status !== "OK")) {
 			outcome.status = "ERROR";
 			outcome.error = turn.stalled;
 			outcome.aborted = false;

@@ -3408,7 +3408,9 @@ async function runTurnDriver(
 				? `agy returned success but produced no model output: ${dropCause}. Common cause: a very large pasted prompt. The conversation binding was cleared; retry with a smaller prompt.`
 				: missingConversation
 					? "agy could not find the saved conversation (it may have been deleted or belong to another app). The binding was cleared, so the next antigravity turn starts a fresh conversation."
-					: "agy stopped responding on the resumed conversation (no response frame before the deadline; the conversation is dead). The binding was cleared, so the next antigravity turn starts a fresh conversation.",
+					: outcome.error && /timed out/i.test(outcome.error)
+						? `${outcome.error} on the resumed conversation (no response frame before the deadline; the conversation is dead). The binding was cleared, so the next antigravity turn starts a fresh conversation.`
+						: "agy stopped responding on the resumed conversation (timed out before a response frame; the conversation is dead). The binding was cleared, so the next antigravity turn starts a fresh conversation.",
 		);
 		return;
 	}

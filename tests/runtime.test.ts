@@ -356,6 +356,57 @@ test("bridgeRealm survives module reload with live member, prefers newest duplic
 	await sNew.leave();
 });
 
+test("late approval from a stalled session does not cross-route to another streaming session", async () => {
+	withTmpAgentDir();
+	const realm = bridgeRealm();
+	let stalledActive = true;
+	const seenOther: string[] = [];
+
+	const sStalled = realm.join({
+		sessionId: () => "sess-stalled",
+		streamSimple: makeStream("from-stalled"),
+		hasActiveTurn: () => stalledActive,
+		conversationId: () => "conv-stalled",
+	});
+	const aStalled = await sStalled.attachBridge(
+		{ ...makeDeps("t-stalled"), onApproval: () => {} },
+		() => {},
+	);
+	assert.equal(aStalled.ok, true);
+	assert.ok(aStalled.handle);
+
+	const sOther = realm.join({
+		sessionId: () => "sess-other",
+		streamSimple: makeStream("from-other"),
+		hasActiveTurn: () => true,
+		conversationId: () => "conv-other",
+	});
+	await sOther.attachBridge(
+		{
+			...makeDeps("t-other"),
+			onApproval: (ticket) => {
+				seenOther.push(ticket);
+			},
+		},
+		() => {},
+	);
+
+	// Session 1 enters stall cancellation (no longer active) while session 2 stays streaming.
+	stalledActive = false;
+	const late = await mcpPostApproval(aStalled.handle.port, aStalled.handle.realmToken, "conv-stalled");
+	assert.equal(late.status, 200);
+	assert.equal(seenOther.length, 0, "stalled session's late approval must never route to another session");
+	const poll = await fetch(`http://127.0.0.1:${aStalled.handle.port}/approval/${late.body.ticket as string}`, {
+		headers: { [TOKEN_HEADER]: aStalled.handle.realmToken },
+	});
+	const decision = (await poll.json()) as { decision?: string; reason?: string };
+	assert.equal(decision.decision, "deny");
+	assert.match(decision.reason ?? "", /does not match the active antigravity turn/);
+
+	await sOther.leave();
+	await sStalled.leave();
+});
+
 // pi's summarizers (compaction, /tree branch summaries) mint a fresh routing
 // sessionId but carry the caller's AbortSignal into streamSimple (issue #60).
 test("a claimed AbortSignal routes summarizer calls to the claiming member", async () => {

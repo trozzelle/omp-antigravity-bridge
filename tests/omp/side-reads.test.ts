@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -111,13 +112,32 @@ it("returns only a live side read, never a write or another topic's result, and 
 	expect(store.get(`sid:${sessionId}@acp`)).toBeNull();
 });
 
-it("scopes lean-agent /btw prompt to authorized side-read tools and offloaded read_file links", async () => {
-	expect(sideReadLeanAgentBody(["grep", "glob"])).toContain('Only grep, glob via call_mcp_tool on "pi-bridge"');
-	expect(sideReadLeanAgentBody(["grep", "glob"])).not.toContain("Only read,");
-	expect(sideReadLeanAgentBody(["grep", "glob"])).toContain("use read_file only for offloaded resources");
-	expect(sideReadLeanAgentBody([])).toContain('No workspace tools are available on "pi-bridge"');
+function runSideGuard(scriptPath: string, payload: unknown): { decision: string; reason?: string } {
+	const raw = execFileSync(process.execPath, [scriptPath], {
+		input: typeof payload === "string" ? payload : JSON.stringify(payload),
+		encoding: "utf8",
+	});
+	return JSON.parse(raw.trim()) as { decision: string; reason?: string };
+}
 
-	active = ["grep", "glob", "write"];
+it("scopes lean-agent /btw prompt and enforces side-guard hook on native read_file and gateTools all", async () => {
+	expect(sideReadLeanAgentBody(["read", "grep"])).toContain('Only read, grep via call_mcp_tool on "pi-bridge"');
+	expect(sideReadLeanAgentBody(["read", "grep"])).toContain("use read_file only for offloaded resources");
+	expect(sideReadLeanAgentBody(["grep", "glob"])).toContain("Native read_file is disabled");
+	expect(sideReadLeanAgentBody([])).toContain('No workspace tools are available on "pi-bridge"');
+	expect(sideReadLeanAgentBody(["read"], false)).toContain("Native read_file is disabled");
+
+	// Case 1: leanAgent with read active + gateTools changes: allow pi-bridge MCP
+	// and offloaded brain media reads, deny workspace reads and escaping symlinks.
+	active = ["read", "grep", "write"];
+	const brainFile = path.join(dir, ".gemini", "antigravity-cli", "brain", "conv-1", "img.png");
+	fs.mkdirSync(path.dirname(brainFile), { recursive: true });
+	fs.writeFileSync(brainFile, "png");
+	const workspaceSecret = path.join(dir, "secret.txt");
+	fs.writeFileSync(workspaceSecret, "secret");
+	const escapeLink = path.join(dir, ".gemini", "antigravity-cli", "brain", "conv-1", "escape.txt");
+	fs.symlinkSync(workspaceSecret, escapeLink);
+
 	const leanSide = createSideReads({
 		bin: path.join(dir, "agy"),
 		store,
@@ -125,23 +145,66 @@ it("scopes lean-agent /btw prompt to authorized side-read tools and offloaded re
 		leanAgent: true,
 		entries: [{ id: model.id, full: model.id }],
 		log: () => {},
-		attachSideReads: (deps) => ({ port: 12345, token: "test-side-lean", remove: () => {} }),
+		attachSideReads: () => ({ port: 12345, token: "test-side-lean", remove: () => {} }),
 		tools: () => active.map((name) => ({ name, sourceInfo: { source: "builtin" } })),
 	});
-	const abort = new AbortController();
+	const abort1 = new AbortController();
 	try {
-		const stream = leanSide.tryStream(model, ompContext({ messages: [reminder, question] }), { sessionId: `${sessionId}-lean`, signal: abort.signal })!;
+		const stream = leanSide.tryStream(model, ompContext({ messages: [reminder, question] }), { sessionId: `${sessionId}-lean`, signal: abort1.signal })!;
 		await vi.waitFor(() => expect(fs.readFileSync(path.join(dir, "log"), "utf8")).toContain("session/prompt"));
 		const homesDir = path.join(dir, "antigravity-bridge", "acp-homes");
-		const stagedHome = fs.readdirSync(homesDir).find((name) => name.startsWith(`acp-home-${process.pid}-`));
-		expect(stagedHome).toBeTruthy();
-		const agentMd = fs.readFileSync(path.join(homesDir, stagedHome!, "config", "agents", "pi-bridge-lean", "agent.md"), "utf8");
+		const stagedHome = fs.readdirSync(homesDir).find((name) => name.startsWith(`acp-home-${process.pid}-`))!;
+		const cfgDir = path.join(homesDir, stagedHome, "config");
+		const agentMd = fs.readFileSync(path.join(cfgDir, "agents", "pi-bridge-lean", "agent.md"), "utf8");
 		expect(agentMd).toContain("tools: [read_file]");
-		expect(agentMd).toContain('Only grep, glob via call_mcp_tool on "pi-bridge"');
+		expect(agentMd).toContain('Only read, grep via call_mcp_tool on "pi-bridge"');
 		expect(agentMd).toContain("use read_file only for offloaded resources");
-		abort.abort();
+
+		const hooks = JSON.parse(fs.readFileSync(path.join(cfgDir, "hooks.json"), "utf8")) as { "pi-bridge-side": { PreToolUse: Array<{ matcher: string }> } };
+		expect(hooks["pi-bridge-side"].PreToolUse[0]?.matcher).toBe(".*");
+		const guard = path.join(cfgDir, "side-guard.mjs");
+		expect(runSideGuard(guard, { toolCall: { name: "call_mcp_tool", args: { ServerName: "pi-bridge", ToolName: "read" } } }).decision).toBe("allow");
+		expect(runSideGuard(guard, { toolCall: { name: "read_file", args: { Path: brainFile } } }).decision).toBe("allow");
+		expect(runSideGuard(guard, { toolCall: { name: "read_file", args: { Path: workspaceSecret } } }).decision).toBe("deny");
+		expect(runSideGuard(guard, { toolCall: { name: "read_file", args: { Path: escapeLink } } }).decision).toBe("deny");
+		expect(runSideGuard(guard, { toolCall: { name: "run_command", args: { CommandLine: "id" } } }).decision).toBe("deny");
+		expect(runSideGuard(guard, "not-json").decision).toBe("deny");
+		abort1.abort();
 		expect((await stream.result()).stopReason).toBe("aborted");
 	} finally {
 		await leanSide.close();
+	}
+
+	// Case 2: approvals.gateTools "all" denies ALL native tools (including brain read_file).
+	vi.stubEnv("AGY_APPROVALS_GATE_TOOLS", "all");
+	const gatedSide = createSideReads({
+		bin: path.join(dir, "agy"),
+		store,
+		engine: "acp",
+		leanAgent: true,
+		entries: [{ id: model.id, full: model.id }],
+		log: () => {},
+		attachSideReads: () => ({ port: 12345, token: "test-side-all", remove: () => {} }),
+		tools: () => active.map((name) => ({ name, sourceInfo: { source: "builtin" } })),
+	});
+	const abort2 = new AbortController();
+	try {
+		const stream = gatedSide.tryStream(model, ompContext({ messages: [reminder, question] }), { sessionId: `${sessionId}-all`, signal: abort2.signal })!;
+		await vi.waitFor(() => {
+			const homesDir = path.join(dir, "antigravity-bridge", "acp-homes");
+			return expect(fs.readdirSync(homesDir).some((name) => name.startsWith(`acp-home-${process.pid}-`))).toBe(true);
+		});
+		const homesDir = path.join(dir, "antigravity-bridge", "acp-homes");
+		const stagedHome = fs.readdirSync(homesDir).find((name) => name.startsWith(`acp-home-${process.pid}-`))!;
+		const cfgDir = path.join(homesDir, stagedHome, "config");
+		const agentMd = fs.readFileSync(path.join(cfgDir, "agents", "pi-bridge-lean", "agent.md"), "utf8");
+		expect(agentMd).toContain("Native read_file is disabled");
+		const guard = path.join(cfgDir, "side-guard.mjs");
+		expect(runSideGuard(guard, { toolCall: { name: "call_mcp_tool", args: { ServerName: "pi-bridge", ToolName: "read" } } }).decision).toBe("allow");
+		expect(runSideGuard(guard, { toolCall: { name: "read_file", args: { Path: brainFile } } }).decision).toBe("deny");
+		abort2.abort();
+		expect((await stream.result()).stopReason).toBe("aborted");
+	} finally {
+		await gatedSide.close();
 	}
 });
