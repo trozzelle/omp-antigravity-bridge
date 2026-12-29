@@ -375,5 +375,6 @@ describe("ACP late requests during idle-stall cancel grace", () => {
 		const outcome = await handle.outcome;
 		assert.equal(outcome.aborted, true, "explicit user abort must take precedence over late end_turn");
 		assert.equal(outcome.error, undefined);
+		assert.equal(outcome.deadline, undefined, "user abort must not mark a clean-stall retry deadline");
 	}, 10_000);
 });

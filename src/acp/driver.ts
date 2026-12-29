@@ -1282,9 +1282,18 @@ export class AcpDriver implements TurnDriver {
 			outcome.error = undefined;
 			outcome.aborted = true;
 		} else if (turn.stalled !== undefined && !turn.aborted && (outcome.aborted || outcome.status !== "OK")) {
-			outcome.status = "ERROR";
-			outcome.error = turn.stalled;
-			outcome.aborted = false;
+			// Only a cancelled stopReason proves the conversation still holds the
+			// turn (issue #91): a refusal or max_turn_requests racing the cancel
+			// grace reaches this block with sawResult true and aborted false and
+			// keeps its own failure.
+			const cancelled = outcome.aborted;
+			const terminalFailure = turn.sawResult && !cancelled && outcome.status === "ERROR" && Boolean(outcome.error);
+			if (!terminalFailure) {
+				outcome.status = "ERROR";
+				outcome.error = turn.stalled;
+				outcome.aborted = false;
+			}
+			if (cancelled && turn.sawResult) outcome.deadline = "stall";
 		}
 		// Provenance for the sync settle contract, populated once here so the
 		// failTurn, connection-exit and abort paths all carry it (??= keeps any

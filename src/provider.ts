@@ -45,7 +45,7 @@ import { PROMPT_APPEND_CAP, readPromptAppendix } from "./prompt-append.ts";
 import { toAgyEffort, type AgyModelEntry } from "./models.ts";
 import { AcpHistorySync, type SyncInput } from "./acp/history-sync.ts";
 import { ACP_DIGEST_UNCAPPED, ACP_MESSAGE_BUDGET_BYTES, acpDigestFit } from "./acp/message-budget.ts";
-import type { SessionSyncState } from "./history-sync.ts";
+import { STALL_RETRY, type SessionSyncState } from "./history-sync.ts";
 import { OutboundFrameBudgetError, packPromptFrame, toFrameImages } from "./acp/frame-pack.ts";
 import { SessionStore, type AgySession } from "./sessions.ts";
 import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage, STRICT_SIGNATURE } from "./quota-notice.ts";
@@ -976,6 +976,9 @@ export interface StreamSimpleDeps {
 	handoffRuntime?: {
 		mode: Map<string, "digest" | "sync">;
 		rebuildStreak: Map<string, number>;
+		/** Keys whose current logical turn cannot record clean-stall across
+		 *  further tool parks (warm stall-retries and late redelivery runs). */
+		noCleanStall?: Set<string>;
 	};
 	/** Daily file log sink (src/daily-log.ts). Records pre-dispatch turn
 	 *  errors that never create a driver turn (and so never reach onTurnEnd). */
@@ -2042,6 +2045,9 @@ export interface DriverDeps {
 	handoffRuntime?: {
 		mode: Map<string, "digest" | "sync">;
 		rebuildStreak: Map<string, number>;
+		/** Keys whose current logical turn cannot record clean-stall across
+		 *  further tool parks (warm stall-retries and late redelivery runs). */
+		noCleanStall?: Set<string>;
 	};
 	/** Daily file log sink for pre-dispatch errors (see StreamSimpleDeps). */
 	log?: (event: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
@@ -2857,19 +2863,27 @@ async function runTurnDriver(
 			steerCursors.set(key, { dispatchedAt: messageCount, deliveredThrough: 0 });
 		}
 		const handoffRuntime = deps.handoffRuntime;
+		if (!ephemeral && !isContinuation) handoffRuntime?.noCleanStall?.delete(key);
 		const syncTurnRequested = config.handoff === "sync" && engine === "acp";
 		if (
 			syncTurnRequested &&
 			!ephemeral &&
 			!isContinuation &&
 			late.length === 0 &&
-			!resume &&
 			!compactionResume &&
 			!redeliveryConversation &&
 			!existing?.sync?.digestFallback
 		) {
-			const turn = new AcpHistorySync(context.messages, existing, { isBacklogShape: isBacklogUserShape, isUserLike: isUserLikeRole, canReadFiles });
-			syncTurn = turn;
+			const candidate = new AcpHistorySync(context.messages, existing, { isBacklogShape: isBacklogUserShape, isUserLike: isUserLikeRole, canReadFiles });
+			// A retry-dropped resume (issue #8) stays on the digest flow unless
+			// the sync planner recognized it as a clean-stall retry (issue #91)
+			// or explicitly invalidated the prior sync state (e.g. an unconfirmed
+			// turn or mid-park developer notice that must rebuild fresh).
+			if (!resume || candidate.plan.kind === "resume" || existing?.sync?.invalidReason !== undefined) syncTurn = candidate;
+		}
+		if (syncTurn) {
+			const turn = syncTurn;
+			if (turn.plan.reason === STALL_RETRY) handoffRuntime?.noCleanStall?.add(key);
 			deps.log?.(
 				"sync-plan",
 				{ key, kind: turn.plan.kind, reason: turn.plan.reason, fresh: turn.freshConversation, history: turn.plan.history.length },
@@ -2890,8 +2904,8 @@ async function runTurnDriver(
 			} else if (turn.plan.kind !== "rebuild") {
 				handoffRuntime?.rebuildStreak.delete(key);
 			}
-			// Sync dispatches are always plain (the gate above excludes late,
-			// resume and compaction passes): the update decision is final here.
+			// Sync dispatches are plain except a clean-stall resume retry, which
+			// defers a pending prompt update to the next plain turn.
 			const syncSys = config.systemPrompt ? systemPromptText() : undefined;
 			sysPlan = planSystemPrompt({
 				enabled: Boolean(config.systemPrompt),
@@ -2900,7 +2914,7 @@ async function runTurnDriver(
 				bound: !turn.freshConversation,
 				storedHash: existing?.systemPromptHash,
 				storedUpdates: existing?.systemPromptUpdates,
-				plain: true,
+				plain: !resume,
 			});
 			if (sysPlan.capped && !sysCapWarned.has(key)) {
 				sysCapWarned.add(key);
@@ -3169,7 +3183,7 @@ async function runTurnDriver(
 					hasCompactionSummary,
 					compactionResume,
 					digestWanted,
-					resume,
+					resume: resume && !syncFreshFallback,
 					lateCount: late.length,
 					deliveredPrompt,
 					runImages,
@@ -3472,6 +3486,9 @@ async function runTurnDriver(
 	// A late-start failure must invalidate the sync contract below: its
 	// checkpoint would claim the steer agy never received.
 	let lateStartFailed = false;
+	// A late/steered redelivery run owns the settle outcome when it starts; its
+	// stall must not be read as a clean stall of the original turn (issue #91).
+	let lateDispatched = false;
 	if (!ephemeral && isContinuation && outcome.status === "OK" && !outcome.aborted) {
 		const more = steerLedFresh ? [] : collectStranded();
 		// Steered messages join the same late run: pi delivered them into the
@@ -3538,6 +3555,8 @@ async function runTurnDriver(
 						agent: config.agent ?? (conv ? stagedAgentByConversation.get(conv) : undefined),
 						signal: options?.signal,
 					});
+					lateDispatched = true;
+					deps.handoffRuntime?.noCleanStall?.add(key);
 					// Accepted by agy from here on: a parked late run hands
 					// recovery to the next pass, which must not re-collect it.
 					const cursor = steerCursors.get(key);
@@ -3594,7 +3613,9 @@ async function runTurnDriver(
 			// terminal checkpoint stays correct and warm continuation survives.
 			// issue #40: patch by @rochecompaan, landed with the predicate
 			// narrowed from plan.kind !== resume to this single reason.
-			const divergedContinuation = recon !== undefined && recon.plan.reason === "changed-inflight-prefix";
+			const divergedContinuation =
+				recon !== undefined &&
+				(recon.plan.reason === "changed-inflight-prefix" || recon.plan.reason === "new-developer-during-turn");
 			let settleSync: AcpHistorySync;
 			let result: { settled: "terminal" } | { settled: "invalidated"; reason: string };
 			if (divergedContinuation) {
@@ -3633,12 +3654,23 @@ async function runTurnDriver(
 								aborted: outcome.aborted,
 								promptAttempted: outcome.promptAttempted,
 								promptTerminal: outcome.promptTerminal,
+								// A steer that was never carried has no delivery on a failed turn
+								// (the sweep runs only on OK): a warm retry would checkpoint past
+								// it. Fail closed to the rebuild, which re-ships it as newest.
+								// Likewise, warm stall-retries and late redelivery runs keep
+								// their noCleanStall latch across subsequent tool parks.
+								stalled:
+									outcome.deadline === "stall" &&
+									steered.length === 0 &&
+									!lateDispatched &&
+									!deps.handoffRuntime?.noCleanStall?.has(key),
 							},
 							blocks.partial,
 							context.messages,
 							existing?.conversationId,
 						);
 			}
+			deps.handoffRuntime?.noCleanStall?.delete(key);
 			deps.log?.(
 				"sync-settle",
 				{
@@ -3759,6 +3791,7 @@ export function createStreamSimple(
 	const handoffRuntime = {
 		mode: new Map<string, "digest" | "sync">(),
 		rebuildStreak: new Map<string, number>(),
+		noCleanStall: new Set<string>(),
 	};
 
 	return function streamSimple(model, context, options) {
