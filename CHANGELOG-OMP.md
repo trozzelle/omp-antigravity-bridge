@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: tested with OMP 19.8.16 and agy 1.6.5; CI installs OMP 19.8.16 (packaging, docs)
 
 ## v1.24.6-omp.1 - 2026-12-29
 

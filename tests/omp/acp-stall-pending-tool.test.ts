@@ -68,6 +68,7 @@ describe("ACP idle stall with a native tool in flight", () => {
 		const { outcome, elapsed, events, driver } = await runSilent("tool-hang", 1_500);
 		assert.equal(outcome.status, "ERROR");
 		assert.equal(outcome.aborted, false);
+		assert.equal(outcome.deadline, "stall", "clean cancel at the deferral cap stays warm-resumable");
 		assert.match(outcome.error ?? "", /ACP stalled: timed out after/);
 		assert.ok(elapsed >= 1_400, `stall fired after ${elapsed}ms, before the pending-tool cap`);
 		assert.ok(events.includes("stall-deferred"), "the deferral must be logged");
