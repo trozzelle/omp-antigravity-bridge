@@ -189,12 +189,18 @@ export function planHistorySync(projection: HistoryProjection, state?: SessionSy
 		if (!consumed) {
 			kind = "rebuild";
 			reason = "changed-inflight-prefix";
-		} else if (projection.entries.slice(consumed.entryCount).some((entry) => (options.isUserLike?.(entry.role) ?? entry.role === "user"))) {
-			kind = "rebuild";
-			reason = "new-user-during-turn";
 		} else {
-			kind = "resume";
-			reason = "live-tool-continuation";
+			const afterParked = projection.entries.slice(consumed.entryCount);
+			if (afterParked.some((entry) => entry.role !== "user" && options.isUserLike?.(entry.role))) {
+				kind = "rebuild";
+				reason = "new-developer-during-turn";
+			} else if (afterParked.some((entry) => entry.role === "user")) {
+				kind = "rebuild";
+				reason = "new-user-during-turn";
+			} else {
+				kind = "resume";
+				reason = "live-tool-continuation";
+			}
 		}
 	} else if (state?.inFlight) {
 		kind = "rebuild";

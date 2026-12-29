@@ -138,6 +138,7 @@ describe("ACP idle stall (issue #90)", () => {
 		assert.equal(outcome.status, "ERROR");
 		assert.equal(outcome.aborted, false);
 		assert.equal(outcome.promptTerminal, true);
+		assert.match(outcome.error ?? "", /refused/, "a terminal refusal preserves its own error text");
 		assert.equal(outcome.deadline, undefined, "only a cancelled stopReason proves the conversation holds the turn");
 	}, 10_000);
 

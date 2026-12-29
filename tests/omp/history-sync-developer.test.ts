@@ -219,7 +219,7 @@ describe("OMP developer notices on cleanly stalled sync continuations", () => {
 				: [...turn2, toolUseTurn("c1", "read", 4), tr, dev];
 			const recon = new AcpHistorySync(contMsgs, parkedRec, { continuation: true, isUserLike });
 			assert.equal(recon.plan.kind, "rebuild", `${label}: developer entry must break live-tool-continuation`);
-			assert.equal(recon.plan.reason, "new-user-during-turn", `${label}: reason must be new-user-during-turn`);
+			assert.equal(recon.plan.reason, "new-developer-during-turn", `${label}: reason must be new-developer-during-turn`);
 			assert.equal(recon.freshConversation, true);
 			recon.bound("sid:s@acp");
 			recon.dispatching();
@@ -256,31 +256,111 @@ describe("OMP developer notices on cleanly stalled sync continuations", () => {
 				const stalled = await runTurn(h, contMessages);
 				assert.equal(stalled.stopReason, "error", `expected error on stalled continuation, got ${stalled.stopReason} (${stalled.errorMessage ?? ""}), logs=${JSON.stringify(h.logs)}`);
 				const stallSettle = h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { reason?: string } | undefined;
-				assert.equal(stallSettle?.reason, "unconfirmed-turn", `mid-park developer notice must fail closed to unconfirmed-turn, logs=${JSON.stringify(h.logs)}`);
+				assert.equal(stallSettle?.reason, "new-developer-during-turn", `mid-park developer notice must invalidate, logs=${JSON.stringify(h.logs)}`);
 
-				if (position === "post-toolResult") {
-					// Post-toolResult developer tail is user-like (resume === false), so
-					// OMP's immediate auto-retry rebuilds fresh instead of re-injecting
-					// duplicate history into warm conv-1.
-					const retry = await runTurn(h, contMessages);
-					assert.equal(retry.stopReason, "stop");
-					const retryReq = h.requests[2]!;
-					assert.equal(retryReq.conversationId, null, "retry must rebuild into a fresh conversation instead of reusing conv-1");
-					const combined = `${retryReq.contextText ?? ""}\n${retryReq.prompt}`;
-					assert.ok(combined.includes("Background bash job 42 finished."), "developer notice must be preserved on rebuild");
-					assert.ok(combined.includes("beta contents"), "tool result must be preserved on rebuild");
-				} else {
-					// Pre-toolResult developer entry: invalidation prevents a warm
-					// clean-stall retry from checkpointing past the undelivered notice,
-					// so the next user turn rebuilds fresh and re-ships it in history.
-					const next = await runTurn(h, [...contMessages, ownTurn("recovered", 6), ompUser("next question")]);
-					assert.equal(next.stopReason, "stop");
-					const rebuildReq = h.requests[2]!;
-					assert.equal(rebuildReq.conversationId, null, "next turn must rebuild fresh instead of checkpointing past developer notice");
-					assert.ok(rebuildReq.contextText?.includes("Background bash job 42 finished."), "developer notice must be re-shipped in rebuild history");
-					assert.ok(rebuildReq.contextText?.includes("beta contents"), "tool result must be preserved in rebuild history");
-				}
+				// Immediate retry of the IDENTICAL transcript rebuilds fresh in both
+				// post-toolResult and pre-toolResult positions, preserving the notice.
+				const retry = await runTurn(h, contMessages);
+				assert.equal(retry.stopReason, "stop");
+				const retryReq = h.requests[2]!;
+				assert.equal(retryReq.conversationId, null, "immediate retry must rebuild into a fresh conversation instead of reusing conv-1");
+				const combined = `${retryReq.contextText ?? ""}\n${retryReq.prompt}`;
+				assert.ok(combined.includes("Background bash job 42 finished."), "developer notice must be preserved on immediate retry");
+				assert.ok(combined.includes("beta contents"), "tool result must be preserved on immediate retry");
+			});
+		});
+
+		test(`provider sync OK continuation with mid-park developer notice (${position}) invalidates instead of checkpointing past it`, async () => {
+			__setHostForTests("omp");
+			const h = makeHarness([
+				{ conversationId: "conv-1", response: "saw alpha" },
+				{ conversationId: "conv-1", response: "saw beta", parkCall: { id: "c1", name: "read", args: { path: "beta.txt" } } },
+				{ conversationId: "conv-2", response: "rebuilt with notice" },
+			]);
+			await withEnv({ PI_CODING_AGENT_DIR: h.dir, AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+				assert.equal((await runTurn(h, [ompUser("read alpha")])).stopReason, "stop");
+				assert.equal((await runTurn(h, [ompUser("read alpha"), ownTurn("saw alpha", 2), ompUser("read beta")])).stopReason, "toolUse");
+
+				const devNotice = ompDeveloper("<system-notice>Tool command inventory changed.</system-notice>");
+				const toolRes = ompToolResult("c1", "read", "beta contents");
+				const contMessages = position === "post-toolResult"
+					? [ompUser("read alpha"), ownTurn("saw alpha", 2), ompUser("read beta"), toolUseTurn("c1", "read", 4), toolRes, devNotice]
+					: [ompUser("read alpha"), ownTurn("saw alpha", 2), ompUser("read beta"), toolUseTurn("c1", "read", 4), devNotice, toolRes];
+
+				const okCont = await runTurn(h, contMessages);
+				assert.equal(okCont.stopReason, "stop");
+				const okSettle = h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { settled?: string; reason?: string } | undefined;
+				assert.equal(okSettle?.settled, "invalidated", "OK continuation must not checkpoint past an undelivered developer notice");
+				assert.equal(okSettle?.reason, "new-developer-during-turn");
+
+				// Next turn rebuilds fresh and ships the undelivered developer notice.
+				const next = await runTurn(h, [...contMessages, ownTurn("saw beta", 6), ompUser("follow up")]);
+				assert.equal(next.stopReason, "stop");
+				const nextReq = h.requests[2]!;
+				assert.equal(nextReq.conversationId, null, "next turn must rebuild fresh to deliver the missed developer notice");
+				assert.ok(nextReq.contextText?.includes("Tool command inventory changed."), "developer notice must ship in rebuild history");
 			});
 		});
 	}
+
+	test("warm stall-retry that re-parks a tool and stalls again invalidates instead of looping clean-stall", async () => {
+		__setHostForTests("omp");
+		const h = makeHarness([
+			{ conversationId: "conv-1", response: "ok1" },
+			{ conversationId: "conv-1", failure: STALL_ERROR, stalled: true },
+			{ conversationId: "conv-1", failure: STALL_ERROR, stalled: true, parkCall: { id: "c2", name: "read", args: { path: "beta.txt" } } },
+			{ conversationId: "conv-2", response: "fresh rebuild" },
+		]);
+		await withEnv({ PI_CODING_AGENT_DIR: h.dir, AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+			assert.equal((await runTurn(h, [ompUser("task one")])).stopReason, "stop");
+			const turn2 = [ompUser("task one"), ownTurn("ok1", 2), ompUser("task two")];
+			// First stall on conv-1 records clean-stall.
+			assert.equal((await runTurn(h, turn2)).stopReason, "error");
+			assert.equal((h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { reason?: string })?.reason, "clean-stall");
+
+			// Warm retry on conv-1 parks tool c2, then stalls on its continuation.
+			assert.equal((await runTurn(h, turn2)).stopReason, "toolUse");
+			assert.equal(h.requests[2]!.conversationId, "conv-1");
+			const contMsgs = [...turn2, toolUseTurn("c2", "read", 4), ompToolResult("c2", "read", "beta contents")];
+			assert.equal((await runTurn(h, contMsgs)).stopReason, "error");
+			const retrySettle = h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { reason?: string } | undefined;
+			assert.equal(retrySettle?.reason, "unconfirmed-turn", "a re-parked stall-retry must invalidate instead of recording clean-stall again");
+
+			// Immediate retry now rebuilds fresh instead of looping warm retries.
+			const rebuilt = await runTurn(h, contMsgs);
+			assert.equal(rebuilt.stopReason, "stop");
+			assert.equal(h.requests[3]!.conversationId, null, "retry after re-parked stall-retry must rebuild fresh");
+		});
+	});
+
+	test("parked late steered redelivery that stalls on continuation invalidates instead of recording clean-stall", async () => {
+		__setHostForTests("omp");
+		const h = makeHarness([
+			{ conversationId: "conv-1", response: "ok1" },
+			{ conversationId: "conv-1", response: "tool done", parkCall: { id: "c1", name: "read", args: { path: "beta.txt" } } },
+			{ conversationId: "conv-1", failure: STALL_ERROR, stalled: true, parkCall: { id: "c2", name: "read", args: { path: "gamma.txt" } } },
+			{ conversationId: "conv-2", response: "fresh after late stall" },
+		]);
+		await withEnv({ PI_CODING_AGENT_DIR: h.dir, AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+			assert.equal((await runTurn(h, [ompUser("task one")])).stopReason, "stop");
+			const turn2 = [ompUser("task one"), ownTurn("ok1", 2), ompUser("task two")];
+			assert.equal((await runTurn(h, turn2)).stopReason, "toolUse");
+
+			// Pre-toolResult steer cannot ride carrier; OK continuation dispatches a
+			// late steered redelivery run on conv-1 which parks tool c2.
+			const steeredCont = [...turn2, toolUseTurn("c1", "read", 4), ompUser("also read gamma"), ompToolResult("c1", "read", "beta contents")];
+			assert.equal((await runTurn(h, steeredCont)).stopReason, "toolUse");
+
+			// Continuation of the parked late redelivery stalls cleanly -> must NOT
+			// record clean-stall because noCleanStall survived the tool park.
+			const lateCont = [...steeredCont, toolUseTurn("c2", "read", 6), ompToolResult("c2", "read", "gamma contents")];
+			assert.equal((await runTurn(h, lateCont)).stopReason, "error");
+			const lateSettle = h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { reason?: string } | undefined;
+			assert.equal(lateSettle?.reason, "unconfirmed-turn", "a parked late redelivery stalling must not record clean-stall");
+
+			const rebuilt = await runTurn(h, lateCont);
+			assert.equal(rebuilt.stopReason, "stop");
+			assert.equal(h.requests[3]!.conversationId, null, "retry after stalled late redelivery must rebuild fresh");
+		});
+	});
 });

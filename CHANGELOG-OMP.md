@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-- omp: honor `options.isUserLike` for mid-park continuation entries in `planHistorySync` so cleanly stalled ACP sync continuations carrying OMP `developer` notices fail closed to a rebuild instead of checkpointing past or duplicating history on retry (sync) [upstreamable]
+- omp: detect uncarried mid-park OMP `developer` notices in `planHistorySync` (`new-developer-during-turn`) so both OK and stalled ACP sync continuations invalidate instead of checkpointing past them, honor invalidated sync rebuilds on immediate `toolResult`-tailed retries, preserve `STALL_RETRY` and late-redelivery clean-stall exclusions across re-parked tools, and keep terminal refusal/limit error text during stall cancel grace (sync, acp) [upstreamable]
 - omp: tested with OMP 19.8.16 and agy 1.6.5; CI installs OMP 19.8.16 (packaging, docs)
 
 ## v1.24.6-omp.1 - 2026-12-29
