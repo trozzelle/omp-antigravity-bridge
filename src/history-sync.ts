@@ -189,7 +189,7 @@ export function planHistorySync(projection: HistoryProjection, state?: SessionSy
 		if (!consumed) {
 			kind = "rebuild";
 			reason = "changed-inflight-prefix";
-		} else if (projection.entries.slice(consumed.entryCount).some((entry) => entry.role === "user")) {
+		} else if (projection.entries.slice(consumed.entryCount).some((entry) => (options.isUserLike?.(entry.role) ?? entry.role === "user"))) {
 			kind = "rebuild";
 			reason = "new-user-during-turn";
 		} else {
