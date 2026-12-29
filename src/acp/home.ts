@@ -5,6 +5,7 @@ import { GATED_AGY_TOOLS } from "../approval-hook.ts";
 import { bridgeDir } from "../config.ts";
 import { isPidAlive } from "../mcp-server.ts";
 import { bridgeServerEntry, bridgeServerName, readGlobalMcpConfig } from "../mcp-registration.ts";
+import { stageSideReadGuard } from "../omp/side-guard.ts";
 
 function record(value: unknown, label: string): Record<string, unknown> {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must contain a JSON object`);
@@ -57,7 +58,7 @@ export function agyHomeStagingDir(): string {
 
 export interface StageAgyHomeOptions {
 	/** OMP /btw: no inherited servers or approval routing into the main turn. */
-	readOnlySide?: boolean;
+	readOnlySide?: boolean | { denyAllNative?: boolean; allowOffloadedRead?: boolean };
 	geminiHome?: string;
 	parentDir?: string;
 	/** Dir-name prefix: "acp-home" (ACP engine, default) or "agy-home"
@@ -183,11 +184,21 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 					if (!(err instanceof SyntaxError)) throw err;
 				}
 			}
-			const command = `node -e "console.log(JSON.stringify({decision:'deny',reason:'This side question is read-only'}))"`;
-			hooks["pi-bridge-side"] = {
-				enabled: true,
-				PreToolUse: [{ matcher: `${GATED_AGY_TOOLS}|execute|run_workflow`, hooks: [{ type: "command", command }] }],
-			};
+			const sidePolicy = typeof opts.readOnlySide === "object" ? opts.readOnlySide : undefined;
+			if (sidePolicy?.denyAllNative) {
+				hooks["pi-bridge-side"] = stageSideReadGuard({
+					stagedHome: staged,
+					stagedConfigDir,
+					globalGeminiHome: geminiHome,
+					allowOffloadedRead: sidePolicy.allowOffloadedRead === true,
+				});
+			} else {
+				const command = `node -e "console.log(JSON.stringify({decision:'deny',reason:'This side question is read-only'}))"`;
+				hooks["pi-bridge-side"] = {
+					enabled: true,
+					PreToolUse: [{ matcher: `${GATED_AGY_TOOLS}|execute|run_workflow`, hooks: [{ type: "command", command }] }],
+				};
+			}
 			writeFileAtomic(path.join(stagedConfigDir, "hooks.json"), JSON.stringify(hooks), 0o600);
 		}
 		return staged;

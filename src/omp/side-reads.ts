@@ -22,11 +22,28 @@ export interface SideReadDeps extends OneshotProviderDeps {
 	attachSideReads: RealmSession["attachSideReads"];
 	/** Live authorized tools, including visibility and session hides. */
 	tools(): BridgeToolInfo[];
+	/** Effective approval gate coverage (matches realm.approvalGateTools when
+	 *  the approval gate is active, otherwise live config). */
+	gateTools?: () => "changes" | "all";
 }
 
 export interface SideReads {
 	tryStream(model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions): AssistantMessageEventStream | undefined;
 	close(): Promise<void>;
+}
+
+/** Lean-agent body for `/btw` side-read turns: names only the actually
+ *  authorized read-only tools on `"pi-bridge"` and scopes native `read_file`
+ *  (declared in leanAgentMd for agy 1.6.4+) strictly to offloaded `file://`
+ *  tool-result links. */
+export function sideReadLeanAgentBody(toolNames: readonly string[], allowOffloadedRead = toolNames.includes("read")): string {
+	const available = toolNames.length > 0
+		? `Only ${toolNames.join(", ")} via call_mcp_tool on "pi-bridge" are available for workspace reads.`
+		: 'No workspace tools are available on "pi-bridge" for this side question.';
+	const readGuidance = allowOffloadedRead
+		? 'When a tool result says a resource was offloaded to a file:// link (large images are), call read_file with the local path (without the file:// prefix) to view it; use read_file only for offloaded resources, and keep workspace reads on the "pi-bridge" tools above.'
+		: "Native read_file is disabled for this side question; do not call it.";
+	return `Answer the side question. ${available} ${readGuidance}`;
 }
 
 function readSlate(context: TranscriptContext): Set<string> | undefined {
@@ -69,11 +86,21 @@ export function createSideReads(deps: SideReadDeps): SideReads {
 				return result;
 			},
 		});
+		const cfg = loadConfig();
+		const effectiveGateTools = deps.gateTools?.() ?? cfg.approvals.gateTools;
+		const denyNativeReads = effectiveGateTools === "all";
+		// Snapshot authorized tools once so the staged side-guard hook and the
+		// lean-agent prompt always share identical permissions.
+		const authorizedNames = tools().map(tool => tool.name);
+		const allowOffloadedRead = deps.leanAgent && !denyNativeReads && authorizedNames.includes("read");
+		const readOnlySide = denyNativeReads || deps.leanAgent
+			? { denyAllNative: true, allowOffloadedRead }
+			: true;
 		let driver: TurnDriver;
 		if (deps.engine === "acp") {
-			const { acp } = loadConfig();
+			const { acp } = cfg;
 			driver = new AcpDriver({
-				bin: deps.bin, binArgs: ["acp"], isolateHome: { readOnlySide: true },
+				bin: deps.bin, binArgs: ["acp"], isolateHome: { readOnlySide },
 				usageEstimate: acp.usageEstimate, sessionOpTimeoutMs: acp.sessionTimeoutMs,
 				sessionRetryOnTimeout: acp.sessionRetryOnTimeout,
 				gateActive: () => true, permissionPolicy: () => "deny",
@@ -81,14 +108,16 @@ export function createSideReads(deps: SideReadDeps): SideReads {
 					name: "pi-bridge", type: "http", url: `http://127.0.0.1:${route.port}/mcp`,
 					headers: [{ name: TOKEN_HEADER, value: route.token }],
 				}] : [],
-				leanAgent: deps.leanAgent && route ? () => ({ name: LEAN_AGENT_NAME, body: 'Answer the side question. Only read, grep and glob via call_mcp_tool on "pi-bridge" are available.' }) : undefined,
+				leanAgent: deps.leanAgent && route
+					? () => ({ name: LEAN_AGENT_NAME, body: sideReadLeanAgentBody(authorizedNames, allowOffloadedRead) })
+					: undefined,
 				log: deps.driverLog,
 			});
 		} else {
 			const stream = new StreamDriver();
 			stream.log = deps.driverLog;
 			stream.stagedHome = () => stageAgyHome({
-				prefix: "agy-home", readOnlySide: true,
+				prefix: "agy-home", readOnlySide,
 				ownBridge: route ? { pid: process.pid, port: route.port, token: route.token, tokenHeader: TOKEN_HEADER } : undefined,
 			});
 			stream.releaseStagedHome = removeStagedAgyHome;

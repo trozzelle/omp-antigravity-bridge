@@ -185,8 +185,8 @@ describe("/agy settings on OMP 19.2", () => {
 
 	it("exposes Inactivity stall cap in /agy settings and saves confirmed changes", async () => {
 		const { notes, savedConfig } = await runSettings(["Inactivity stall cap", undefined, "Save changes"]);
-		expect(savedConfig.inactivityTimeoutMin).toBe(10);
-		expect(notes.some(note => note.message === "Saved: inactivity cap=10m")).toBe(true);
+		expect(savedConfig.inactivityTimeoutMin).toBe(15);
+		expect(notes.some(note => note.message === "Saved: inactivity cap=15m")).toBe(true);
 	});
 
 	it("does not expose ACP lean agent in /agy settings (config/env opt-in only)", async () => {
@@ -230,7 +230,8 @@ describe("/agy settings on OMP 19.2", () => {
 			sessionManager: { getSessionId: () => SESSION_ID, getEntries: () => [] },
 		};
 		await agy("inactivity", ctx);
-		expect(notes.at(-1)?.message).toContain("Inactivity stall cap: 5m");
+		expect(notes.at(-1)?.message).toContain("Inactivity stall cap: 10m");
+		expect(notes.at(-1)?.message).toContain("Default: 10m.");
 
 		await agy("inactivity 15", ctx);
 		expect(JSON.parse(fs.readFileSync(path.join(root, "agent", "antigravity-bridge", "config.json"), "utf8")).inactivityTimeoutMin).toBe(15);

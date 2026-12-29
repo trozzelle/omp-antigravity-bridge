@@ -353,22 +353,28 @@ class Realm implements BridgeRealm {
 			return target.bridge.onToolCall(callId, name, args, signal);
 		},
 		onApproval: (ticket, payload) => {
-			const conversationId = typeof payload.conversationId === "string" ? payload.conversationId : undefined;
-			const onApproval = this.#streaming(conversationId)?.bridge?.onApproval;
+			const rawConv =
+				typeof payload.conversationId === "string" && payload.conversationId.length > 0
+					? payload.conversationId
+					: typeof payload.session_id === "string" && payload.session_id.length > 0
+						? payload.session_id
+						: undefined;
+			const onApproval = this.#streaming(rawConv)?.bridge?.onApproval;
 			if (onApproval) {
 				onApproval(ticket, payload);
 				return;
 			}
-			this.#server?.approvals.resolve(ticket, { allow: false, reason: this.#unroutableApproval() });
+			this.#server?.approvals.resolve(ticket, { allow: false, reason: this.#unroutableApproval(rawConv) });
 		},
 	};
 
 	#streaming(conversationId?: string): Member | undefined {
 		const open = [...this.#members].filter((m) => m.bridge && m.port.hasActiveTurn());
-		if (open.length === 1) return open[0];
-		if (conversationId === undefined) return undefined;
-		const owners = open.filter((m) => m.port.conversationId() === conversationId);
-		return owners.length === 1 ? owners[0] : undefined;
+		if (conversationId !== undefined) {
+			const owners = open.filter((m) => m.port.conversationId() === conversationId);
+			return owners.length === 1 ? owners[0] : undefined;
+		}
+		return open.length === 1 ? open[0] : undefined;
 	}
 
 	#unattributed(): string {
@@ -378,11 +384,13 @@ class Realm implements BridgeRealm {
 
 	// The deny reaches delegated `agy -p` runs too once they carry the staged
 	// gate dir, so this text is written for that reader, not the provider.
-	#unroutableApproval(): string {
+	#unroutableApproval(conversationId?: string): string {
 		const open = [...this.#members].filter((m) => m.bridge && m.port.hasActiveTurn());
-		return open.length > 1
-			? `approval gate: ${SEVERAL_TURNS}`
-			: "approval gate: no antigravity turn is streaming, so this delegated run's tool call cannot reach a pi-side approval and is denied; run the work inside an antigravity turn, or set approvals.gateMode off";
+		if (open.length > 1) return `approval gate: ${SEVERAL_TURNS}`;
+		if (open.length === 1 && conversationId !== undefined) {
+			return `approval gate: conversation ${conversationId} does not match the active antigravity turn, so this tool call cannot be routed to a pi-side approval and is denied`;
+		}
+		return "approval gate: no antigravity turn is streaming, so this delegated run's tool call cannot reach a pi-side approval and is denied; run the work inside an antigravity turn, or set approvals.gateMode off";
 	}
 
 	#log(event: string, data?: unknown): void {
