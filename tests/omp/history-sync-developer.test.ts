@@ -363,4 +363,34 @@ describe("OMP developer notices on cleanly stalled sync continuations", () => {
 			assert.equal(h.requests[3]!.conversationId, null, "retry after stalled late redelivery must rebuild fresh");
 		});
 	});
+
+	test("over-budget invalidated pre-toolResult retry falls back to a fresh digest containing the developer notice and latest tool result", async () => {
+		__setHostForTests("omp");
+		const h = makeHarness([
+			{ conversationId: "conv-1", response: "saw big" },
+			{ conversationId: "conv-1", failure: STALL_ERROR, stalled: true, parkCall: { id: "c1", name: "read", args: { path: "beta.txt" } } },
+			{ conversationId: "conv-2", response: "recovered over-budget" },
+		]);
+		await withEnv({ PI_CODING_AGENT_DIR: h.dir, AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+			// Exceed the 160KB ACP message budget on rebuild so syncTurn falls back
+			// to the fresh digest path (`syncFreshFallback = true`) on retry.
+			const hugeUser = ompUser("A".repeat(170_000));
+			assert.equal((await runTurn(h, [hugeUser])).stopReason, "stop");
+			assert.equal((await runTurn(h, [hugeUser, ownTurn("saw big", 2), ompUser("read beta")])).stopReason, "toolUse");
+
+			const devNotice = ompDeveloper("<system-notice>Over-budget notice 99.</system-notice>");
+			const toolRes = ompToolResult("c1", "read", "latest beta contents");
+			const contMessages = [hugeUser, ownTurn("saw big", 2), ompUser("read beta"), toolUseTurn("c1", "read", 4), devNotice, toolRes];
+			assert.equal((await runTurn(h, contMessages)).stopReason, "error");
+			assert.equal((h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { reason?: string })?.reason, "new-developer-during-turn");
+
+			const retry = await runTurn(h, contMessages);
+			assert.equal(retry.stopReason, "stop");
+			assert.equal(h.logs.some((l) => l.event === "sync-budget-fallback"), true, "rebuild should fall back to fresh digest");
+			const retryReq = h.requests[2]!;
+			assert.equal(retryReq.conversationId, null, "over-budget invalidated retry must open a fresh conversation");
+			assert.ok(retryReq.contextText?.includes("Over-budget notice 99."), "fresh digest must include the mid-park developer notice");
+			assert.ok(retryReq.contextText?.includes("latest beta contents"), "fresh digest must include the latest tool result");
+		});
+	});
 });

@@ -3183,7 +3183,7 @@ async function runTurnDriver(
 					hasCompactionSummary,
 					compactionResume,
 					digestWanted,
-					resume,
+					resume: resume && !syncFreshFallback,
 					lateCount: late.length,
 					deliveredPrompt,
 					runImages,
