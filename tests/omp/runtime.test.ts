@@ -377,16 +377,27 @@ describe("bridge listener", () => {
 		await activeSession.leave();
 	});
 
-	it("handles a pre-reload global realm whose sessions lack setCodemodeNativePolicy without throwing during session_start", async () => {
+	it("handles a pre-reload global realm whose sessions lack setCodemodeNativePolicy without throwing or leaking global codemode policy", async () => {
 		const home = path.join(tmp, "home");
 		const agentDir = path.join(tmp, "agent");
 		const ws = path.join(tmp, "ws");
+		const shim = path.join(tmp, "agy-legacy-shim");
 		fs.mkdirSync(path.join(agentDir, "antigravity-bridge"), { recursive: true });
 		fs.mkdirSync(home, { recursive: true });
 		fs.mkdirSync(ws, { recursive: true });
 		fs.writeFileSync(
 			path.join(agentDir, "antigravity-bridge", "config.json"),
-			JSON.stringify({ engine: "acp", bridgeTools: "none", approvals: { gateMode: "off" } }),
+			JSON.stringify({ engine: "acp", bridgeTools: "codemode", codemodeNativeTools: "deny", approvals: { gateMode: "off" } }),
+		);
+		fs.writeFileSync(
+			shim,
+			[
+				"#!/bin/sh",
+				'if [ "$1" = "--version" ]; then echo "1.6.7"; exit 0; fi',
+				"exit 1",
+				"",
+			].join("\n"),
+			{ mode: 0o755 },
 		);
 		// Wrap join() to omit setCodemodeNativePolicy, matching a previous release's in-memory realm.
 		const realRealm = ompRealm();
@@ -400,8 +411,11 @@ describe("bridge listener", () => {
 				leave: session.leave,
 			};
 		});
+		const legacyGlobalSpy = vi.spyOn(realRealm, "setCodemodeNativePolicy");
 		const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(home);
+		const prevBin = process.env.AGY_BIN;
 		const prevEngine = process.env.AGY_ENGINE;
+		process.env.AGY_BIN = shim;
 		process.env.AGY_ENGINE = "acp";
 		__setHostForTests("omp");
 		const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<void> | void>>();
@@ -413,7 +427,7 @@ describe("bridge listener", () => {
 				registerCommand: () => {},
 				registerMessageRenderer: () => {},
 				getAllTools: () => [],
-				getActiveTools: () => [],
+				getActiveTools: () => ["codemode", "read", "write", "edit", "bash"],
 				getCommands: () => [],
 				on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<void> | void) => {
 					const list = handlers.get(name) ?? [];
@@ -431,12 +445,26 @@ describe("bridge listener", () => {
 		try {
 			await extensionFactory(pi);
 			for (const fn of handlers.get("session_start") ?? []) {
-				await fn({}, { cwd: ws, hasUI: false, model: { provider: "other" }, sessionManager: { getSessionId: () => "sid-legacy", getEntries: () => [] } });
+				await fn({}, {
+					cwd: ws,
+					hasUI: false,
+					model: { provider: "antigravity" },
+					isProjectTrusted: () => false,
+					getSystemPrompt: () => "",
+					sessionManager: { getSessionId: () => "sid-legacy", getEntries: () => [] },
+				});
 			}
+			// Allow deferred prewarm to attempt staging hooks under codemode deny.
+			await new Promise((r) => setTimeout(r, 80));
+			expect(legacyGlobalSpy).not.toHaveBeenCalled();
+			expect(realRealm.codemodeNativePolicy()).toBeNull();
 		} finally {
 			for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, { cwd: ws, hasUI: false });
+			legacyGlobalSpy.mockRestore();
 			joinSpy.mockRestore();
 			homedirSpy.mockRestore();
+			if (prevBin === undefined) delete process.env.AGY_BIN;
+			else process.env.AGY_BIN = prevBin;
 			if (prevEngine === undefined) delete process.env.AGY_ENGINE;
 			else process.env.AGY_ENGINE = prevEngine;
 		}

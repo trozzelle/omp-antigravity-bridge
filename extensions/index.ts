@@ -291,21 +291,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// (undefined: none staged yet, or the last merge failed). The /agy doctor
 	// reads this, never an un-staged guess.
 	let stagedCodemodePolicy: CodemodePolicyState | undefined;
-	// Fallback ownership flag only when /reload-plugins reuses a pre-1.24.11
-	// realm whose RealmSession lacks per-member setCodemodeNativePolicy.
-	let legacyRealmPolicyOwned = false;
+	// Only publish into per-member realm slots; when /reload-plugins reuses an
+	// older realm whose RealmSession lacks setCodemodeNativePolicy, the session's
+	// own staged PreToolUse hook still enforces codemode denials without leaking
+	// into the legacy global realm slot.
 	const publishCodemodePolicy = (state: CodemodePolicyState | null): void => {
-		if (typeof realmSession?.setCodemodeNativePolicy === "function") {
-			realmSession.setCodemodeNativePolicy(state);
-			return;
-		}
-		if (state !== null) {
-			realm.setCodemodeNativePolicy?.(state);
-			legacyRealmPolicyOwned = true;
-		} else if (legacyRealmPolicyOwned) {
-			realm.setCodemodeNativePolicy?.(null);
-			legacyRealmPolicyOwned = false;
-		}
+		realmSession?.setCodemodeNativePolicy?.(state);
 	};
 	const desiredCodemodeState = (): CodemodePolicyState | undefined => {
 		const cfg = loadConfig();
