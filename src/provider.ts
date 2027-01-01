@@ -101,6 +101,12 @@ import {
 	withOneshotSystemPrompt,
 } from "./omp/oneshot.ts";
 import { ompSteerCarryText } from "./omp/peer-messages.ts";
+import {
+	parseStructuredToolArgs,
+	resolveOmpStructuredTool,
+	structuredToolPromptNote,
+	type StructuredToolSpec,
+} from "./omp/structured-tool.ts";
 import { hostDefaultBuiltinNames, isOmpDelegationTool } from "./omp/tool-catalog.ts";
 import { ompReexecArgs } from "./omp/native-reexec.ts";
 import { stampContextTokens } from "./omp/usage.ts";
@@ -2244,6 +2250,11 @@ export interface DriverDeps {
 	 *  system prompt, suppress the prompt appendix and notes, and treat the
 	 *  engine as tool-less. */
 	isolated?: boolean;
+	/** OMP forced single-tool structured-output side request (e.g. job_widget):
+	 *  appends a schema instruction to the sealed isolated prompt, buffers text
+	 *  deltas, and emits a synthetic toolCall when the reply parses as a plain
+	 *  JSON object. */
+	structuredTool?: StructuredToolSpec;
 }
 
 /** Map one DriverActivity onto the open pi stream. Returns "parked" when the
@@ -3090,6 +3101,9 @@ async function runTurnDriver(
 		if (deps.sideReads && deliveredPrompt) {
 			deliveredPrompt += "\n\n[Read-only side question. Use only the offered Pi Bridge read, grep or glob tools if needed. Do not run native commands, write files or delegate. If no lookup is available, answer from context.]";
 		}
+		if (deps.structuredTool && deliveredPrompt) {
+			deliveredPrompt += `\n\n${structuredToolPromptNote(deps.structuredTool)}`;
+		}
 		// A truncated run ships alone; resolve this here
 		// because the sync session-load hook runs before the digest flow.
 		const digestWanted = (config.digest || compactionHandoff || compactionResume || compactionDelivery.summaryOwed) && !runTruncated;
@@ -3609,6 +3623,7 @@ async function runTurnDriver(
 	// non-text activity (tailText); text-only turns keep the loose detection.
 	let sawToolOrThought = false;
 	let tailText = "";
+	let structuredText = "";
 	const feats: ActivityFeatures = {
 		// Native re-exec and wrapper replays end the call with toolUse too.
 		replay: toolsDisabled ? undefined : deps.replay,
@@ -3633,9 +3648,14 @@ async function runTurnDriver(
 				if (!activity) break;
 				if (activity.type === "text") {
 					tailText += activity.delta;
+					if (deps.structuredTool) {
+						structuredText += activity.delta;
+						continue;
+					}
 				} else if (activity.type !== "usage") {
 					sawToolOrThought = true;
 					tailText = "";
+					if (deps.structuredTool && activity.type === "thought") continue;
 				}
 				if (toolsDisabled && activity.type === "bridge_call") {
 					// Answers the parked MCP call (an approval ticket reads as a deny),
@@ -4113,6 +4133,25 @@ async function runTurnDriver(
 		finalize(stream, blocks, "error", (outcome.error && isAuthErrorMessage(outcome.error)) ? authErrorMessage() : outcome.error ?? "agy turn failed");
 		return;
 	}
+	// Multi-inference billing sums in usage.input + usage.cacheRead can exceed
+	// model.contextWindow even when live occupancy (totalTokens) is well under
+	// the window. Clamp before emitting stop/toolUse so pi-ai's
+	// isContextOverflow() Case 2 does not trigger a phantom overflow compaction
+	// on a healthy turn.
+	clampOverflowUsage(blocks.partial.usage, model.contextWindow);
+	// The clamp rescaled the counts; the price must stay derivable from the
+	// emitted usage, not the raw billing sums.
+	calculateCost(blocks.model, blocks.partial.usage);
+	stampContextTokens(blocks.partial.usage);
+	if (deps.structuredTool) {
+		const raw = structuredText || outcome.response || "";
+		const parsed = parseStructuredToolArgs(raw);
+		if (parsed) {
+			emitToolUse(stream, blocks, nextRtId("wrap"), deps.structuredTool.name, parsed);
+			return;
+		}
+		if (raw) appendText(stream, blocks, raw);
+	}
 	if (blocks.textIdx === null && outcome.response) {
 		appendText(stream, blocks, outcome.response);
 	}
@@ -4123,15 +4162,6 @@ async function runTurnDriver(
 		deps.onNativeBackground?.({ conversationId: outcome.conversationId, turnStartMs });
 		deps.log?.("native-background-arm", { conversation: outcome.conversationId, turnStartMs }, "info");
 	}
-	// Multi-inference billing sums in usage.input + usage.cacheRead can exceed
-	// model.contextWindow even when live occupancy (totalTokens) is well under
-	// the window. Clamp before emitting stop so pi-ai's isContextOverflow()
-	// Case 2 does not trigger a phantom overflow compaction on a healthy turn.
-	clampOverflowUsage(blocks.partial.usage, model.contextWindow);
-	// The clamp rescaled the counts; the price must stay derivable from the
-	// emitted usage, not the raw billing sums.
-	calculateCost(blocks.model, blocks.partial.usage);
-	stampContextTokens(blocks.partial.usage);
 	finalize(stream, blocks, "stop");
 }
 
@@ -4173,11 +4203,12 @@ export function createStreamSimple(
 		// completions, and must not hit the nested-completion refusal while the
 		// main session holds a pending or escalated park.
 		const pendingIds = roundTrips?.pendingIds ?? [];
+		const structuredTool = resolveOmpStructuredTool(context, options, route);
 		const isolate =
 			route?.foreign === true &&
 			!isOmpAgentLoopCall(options) &&
-			pendingIds.length > 0 &&
-			collectToolResults(context.messages, pendingIds).length === 0;
+			((pendingIds.length > 0 && collectToolResults(context.messages, pendingIds).length === 0) ||
+				(structuredTool !== undefined && Boolean(deps.createIsolatedDriver)));
 
 		// Short-circuit pi-observational-memory background workers.
 		// Observational memory workers declare caller-scoped tools (record_observations,
@@ -4211,7 +4242,7 @@ export function createStreamSimple(
 		// and without an isolated-driver factory there is no safe lane.
 		if (isolate) {
 			const callerTools = contextTools(context);
-			if (callerTools.length > 0) {
+			if (callerTools.length > 0 && !structuredTool) {
 				const names = callerTools.map((t) => t.name).join(", ");
 				deps.log?.("turn-error", { reason: "nested-completion-tools-unsupported", count: callerTools.length }, "warn");
 				const partial = newAssistant(model);
@@ -4326,6 +4357,7 @@ export function createStreamSimple(
 					engine: "acp",
 					leanAgent: true,
 					isolated: true,
+					structuredTool,
 					log: deps.log,
 				})
 					.catch((err) => {

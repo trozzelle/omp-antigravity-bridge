@@ -4,7 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: support OMP forced single-tool structured-output side requests (such as `job_widget`'s `respond` tool) on the sealed isolated ACP lane by instructing JSON output and projecting valid JSON objects into synthetic `toolCall` blocks, and suppress noisy TUI toasts for `nested-completion-tools-unsupported` refusals already returned to the caller (provider, isolated, ui)
 
 ## v1.24.10-omp.1 - 2027-01-01
 
