@@ -30,7 +30,7 @@ import { logsDir } from "./config.ts";
 import type { CodemodePolicyState } from "./codemode-policy.ts";
 import { removeRoutingHookScripts } from "./approval-hook.ts";
 import { unregisterBridgeServer } from "./mcp-registration.ts";
-import { startMcpServer, type McpBridgeDeps, type McpServerHandle, type McpStartResult } from "./mcp-server.ts";
+import { startMcpServer, type ApprovalPayload, type McpBridgeDeps, type McpServerHandle, type McpStartResult } from "./mcp-server.ts";
 import { SessionStore, type AgySession } from "./sessions.ts";
 import { isEphemeralCall } from "./omp/oneshot.ts";
 import { pidTag, type SessionKind } from "./omp/runtime.ts";
@@ -112,6 +112,11 @@ export interface RealmSession {
 	/** OMP /btw routes are scoped to this member and never accept approvals. */
 	attachSideReads(surface: Pick<McpBridgeDeps, "listTools" | "onToolCall">): { port: number; token: string; remove(): void } | undefined;
 	attachBridge(deps: McpBridgeDeps, log: (event: string, data?: unknown) => void): Promise<BridgeAttachResult>;
+	/** Scope this member's codemode native-tool routing policy so prewarming
+	 *  never leaks denials onto another session or survives member departure.
+	 *  Optional because a live `/reload-plugins` can reuse a previous release's
+	 *  in-memory realm whose sessions predate this method. */
+	setCodemodeNativePolicy?(state: CodemodePolicyState | null): void;
 	/** Attribute a summarizer call (compaction, branch summary) to this session: pi mints a fresh routing id, but its AbortSignal reaches streamSimple unchanged. */
 	claim(signal: AbortSignal | undefined): void;
 	leave(): Promise<void>;
@@ -149,6 +154,7 @@ interface Member {
 	bridge?: McpBridgeDeps;
 	log?: (event: string, data?: unknown) => void;
 	route?: { token: string; remove(): void; toolsListed(): number };
+	codemodePolicy?: CodemodePolicyState | null;
 }
 
 const NO_TURN = "no active antigravity turn; the pi tool bridge only works while an antigravity model is streaming";
@@ -180,6 +186,12 @@ class Realm implements BridgeRealm {
 	}
 
 	codemodeNativePolicy(): CodemodePolicyState | null {
+		const active = this.#streaming();
+		if (active && active.codemodePolicy !== undefined) return active.codemodePolicy;
+		if (this.#members.size === 1) {
+			const only = this.#members.values().next().value;
+			if (only && only.codemodePolicy !== undefined) return only.codemodePolicy;
+		}
 		return this.#codemodeNativePolicy;
 	}
 
@@ -219,12 +231,16 @@ class Realm implements BridgeRealm {
 					},
 				};
 			},
+			setCodemodeNativePolicy: (state) => {
+				if (!left) member.codemodePolicy = state;
+			},
 			claim: (signal) => {
 				if (signal) this.#claims.set(signal, member);
 			},
 			leave: async () => {
 				if (left) return;
 				left = true;
+				member.codemodePolicy = null;
 				for (const remove of sideRoutes) remove();
 				sideRoutes.clear();
 				member.route?.remove();
@@ -309,7 +325,7 @@ class Realm implements BridgeRealm {
 				log: (event, data) => this.#log(event, data),
 				addDirConfig: false,
 				approvalGateTools: () => this.#approvalGateTools,
-				codemodeNativePolicy: () => this.#codemodeNativePolicy,
+				codemodeNativePolicy: (payload) => this.#codemodePolicyFor(payload),
 			}),
 		));
 		let started: McpStartResult;
@@ -349,6 +365,7 @@ class Realm implements BridgeRealm {
 		const starting = this.#starting;
 		this.#starting = null;
 		this.#server = null;
+		this.#codemodeNativePolicy = null;
 		if (!starting) return;
 		this.#closing = (async () => {
 			const started = await starting;
@@ -390,6 +407,18 @@ class Realm implements BridgeRealm {
 			this.#server?.approvals.resolve(ticket, { allow: false, reason: this.#unroutableApproval(rawConv) });
 		},
 	};
+
+	#codemodePolicyFor(payload?: ApprovalPayload): CodemodePolicyState | null {
+		const rawConv =
+			typeof payload?.conversationId === "string" && payload.conversationId.length > 0
+				? payload.conversationId
+				: typeof payload?.session_id === "string" && payload.session_id.length > 0
+					? payload.session_id
+					: undefined;
+		const owner = this.#streaming(rawConv);
+		if (owner) return owner.codemodePolicy ?? null;
+		return this.#codemodeNativePolicy;
+	}
 
 	#streaming(conversationId?: string): Member | undefined {
 		const open = [...this.#members].filter((m) => m.bridge && m.port.hasActiveTurn());
@@ -453,7 +482,16 @@ function refusedStream(model: Model<Api>, message: string): AssistantMessageEven
 }
 
 function isRealm(value: unknown): value is Realm {
-	return typeof value === "object" && value !== null && Reflect.get(value, REALM_BRAND) === true;
+	if (typeof value !== "object" || value === null || Reflect.get(value, REALM_BRAND) !== true) return false;
+	const candidate = value as Partial<BridgeRealm>;
+	return (
+		typeof candidate.join === "function" &&
+		typeof candidate.streamSimple === "function" &&
+		typeof candidate.setApprovalGateTools === "function" &&
+		typeof candidate.approvalGateTools === "function" &&
+		typeof candidate.setCodemodeNativePolicy === "function" &&
+		typeof candidate.codemodeNativePolicy === "function"
+	);
 }
 
 /** This realm's bridge runtime, created on first use. */

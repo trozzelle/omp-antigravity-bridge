@@ -10,6 +10,7 @@ import { createAssistantMessageEventStream, normalizeContext, type Api, type Mod
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extensionFactory from "../../extensions/index.ts";
 import { sweepWorkspaceGateGroups } from "../../src/approval-hook.ts";
+import { activeCodemodePolicy } from "../../src/codemode-policy.ts";
 import { bridgeMcpConfigDir, sweepStaleBridgeDirs, TOKEN_HEADER, type McpBridgeDeps } from "../../src/mcp-server.ts";
 import { createOmpOneshots } from "../../src/omp/extension.ts";
 import { __setHostForTests } from "../../src/omp/host.ts";
@@ -332,6 +333,141 @@ describe("bridge listener", () => {
 			headers: { [TOKEN_HEADER]: realmToken },
 		}).then((r) => r.json());
 		expect(decision).toMatchObject({ decision: "deny", reason: expect.stringContaining("several antigravity sessions are streaming") });
+	});
+
+	it("isolates per-member codemode denial policy across prewarmed sessions and clears it on departure", async () => {
+		const calls: string[] = [];
+		const realm = ompRealm();
+		const prewarmed = fakeSession("sid-prewarm", "main");
+		const active = fakeSession("sid-other", "sub");
+		const prewarmSession = realm.join(prewarmed.port);
+		const activeSession = realm.join(active.port);
+		const { port, realmToken } = endpoint(await prewarmSession.attachBridge(surface("prewarm_probe", calls), () => {}));
+		endpoint(await activeSession.attachBridge(surface("active_probe", calls), () => {}));
+
+		// Prewarmed session latches codemode deny (with codemode active) while idle.
+		const policy = activeCodemodePolicy(["codemode", "read", "write", "edit", "bash"]);
+		expect(policy).not.toBeNull();
+		prewarmSession.setCodemodeNativePolicy?.(policy);
+
+		// Another session without codemode policy is streaming: its approval must NOT be policy-denied.
+		Object.assign(active.state, { active: true, conversation: "conv-other" });
+		const otherTicket = await postApproval(port, realmToken, "conv-other");
+		expect(calls).toEqual([`active_probe:approval:${otherTicket}`]);
+
+		// When the codemode session itself streams, its own covered native call IS short-circuited.
+		Object.assign(prewarmed.state, { active: true, conversation: "conv-prewarm" });
+		const ownRes = await fetch(`http://127.0.0.1:${port}/approval`, {
+			method: "POST",
+			headers: { "content-type": "application/json", [TOKEN_HEADER]: realmToken },
+			body: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "ls" } }, conversationId: "conv-prewarm" }),
+		});
+		expect(await ownRes.json()).toMatchObject({ decision: "deny" });
+		expect(calls).toHaveLength(1);
+
+		// After the codemode session leaves (reload/shutdown), a fresh session without codemode is never denied.
+		await prewarmSession.leave();
+		const reloaded = fakeSession("sid-reloaded", "main");
+		const reloadedSession = realm.join(reloaded.port);
+		endpoint(await reloadedSession.attachBridge(surface("reloaded_probe", calls), () => {}));
+		Object.assign(reloaded.state, { active: true, conversation: "conv-reloaded" });
+		const reloadedTicket = await postApproval(port, realmToken, "conv-reloaded");
+		expect(calls).toContain(`reloaded_probe:approval:${reloadedTicket}`);
+		await reloadedSession.leave();
+		await activeSession.leave();
+	});
+
+	it("handles a pre-reload global realm whose sessions lack setCodemodeNativePolicy without throwing or leaking global codemode policy", async () => {
+		const home = path.join(tmp, "home");
+		const agentDir = path.join(tmp, "agent");
+		const ws = path.join(tmp, "ws");
+		const shim = path.join(tmp, "agy-legacy-shim");
+		fs.mkdirSync(path.join(agentDir, "antigravity-bridge"), { recursive: true });
+		fs.mkdirSync(home, { recursive: true });
+		fs.mkdirSync(ws, { recursive: true });
+		fs.writeFileSync(
+			path.join(agentDir, "antigravity-bridge", "config.json"),
+			JSON.stringify({ engine: "acp", bridgeTools: "codemode", codemodeNativeTools: "deny", approvals: { gateMode: "off" } }),
+		);
+		fs.writeFileSync(
+			shim,
+			[
+				"#!/bin/sh",
+				'if [ "$1" = "--version" ]; then echo "1.6.7"; exit 0; fi',
+				"exit 1",
+				"",
+			].join("\n"),
+			{ mode: 0o755 },
+		);
+		// Wrap join() to omit setCodemodeNativePolicy, matching a previous release's in-memory realm.
+		const realRealm = ompRealm();
+		const origJoin = realRealm.join.bind(realRealm);
+		const joinSpy = vi.spyOn(realRealm, "join").mockImplementation((port) => {
+			const session = origJoin(port);
+			return {
+				attachSideReads: session.attachSideReads,
+				attachBridge: session.attachBridge,
+				claim: session.claim,
+				leave: session.leave,
+			};
+		});
+		const legacyGlobalSpy = vi.spyOn(realRealm, "setCodemodeNativePolicy");
+		const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(home);
+		const prevBin = process.env.AGY_BIN;
+		const prevEngine = process.env.AGY_ENGINE;
+		process.env.AGY_BIN = shim;
+		process.env.AGY_ENGINE = "acp";
+		__setHostForTests("omp");
+		const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<void> | void>>();
+		const pi = new Proxy(
+			{
+				pi: {},
+				registerProvider: () => {},
+				registerTool: () => {},
+				registerCommand: () => {},
+				registerMessageRenderer: () => {},
+				getAllTools: () => [],
+				getActiveTools: () => ["codemode", "read", "write", "edit", "bash"],
+				getCommands: () => [],
+				on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<void> | void) => {
+					const list = handlers.get(name) ?? [];
+					list.push(fn);
+					handlers.set(name, list);
+				},
+			},
+			{
+				get(target, prop, receiver) {
+					if (prop in target) return Reflect.get(target, prop, receiver);
+					return () => {};
+				},
+			},
+		) as unknown as ExtensionAPI;
+		try {
+			await extensionFactory(pi);
+			for (const fn of handlers.get("session_start") ?? []) {
+				await fn({}, {
+					cwd: ws,
+					hasUI: false,
+					model: { provider: "antigravity" },
+					isProjectTrusted: () => false,
+					getSystemPrompt: () => "",
+					sessionManager: { getSessionId: () => "sid-legacy", getEntries: () => [] },
+				});
+			}
+			// Allow deferred prewarm to attempt staging hooks under codemode deny.
+			await new Promise((r) => setTimeout(r, 80));
+			expect(legacyGlobalSpy).not.toHaveBeenCalled();
+			expect(realRealm.codemodeNativePolicy()).toBeNull();
+		} finally {
+			for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, { cwd: ws, hasUI: false });
+			legacyGlobalSpy.mockRestore();
+			joinSpy.mockRestore();
+			homedirSpy.mockRestore();
+			if (prevBin === undefined) delete process.env.AGY_BIN;
+			else process.env.AGY_BIN = prevBin;
+			if (prevEngine === undefined) delete process.env.AGY_ENGINE;
+			else process.env.AGY_ENGINE = prevEngine;
+		}
 	});
 });
 
