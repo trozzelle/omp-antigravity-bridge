@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -65,7 +65,7 @@ function readSpawns(file: string): string[] {
 }
 
 async function setupPrewarmHarness() {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-prewarm-"));
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-prewarm-")));
 	const agentDir = path.join(dir, "agent");
 	const home = path.join(dir, "home");
 	const cwdA = path.join(dir, "cwd-a");
@@ -105,6 +105,8 @@ exit 1
 	}
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	process.env.HOME = home;
+	// Bun reads HOME once at startup; pin os.homedir() to the scratch home too.
+	const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(home);
 	process.env.AGY_BIN = agy;
 	process.env.ACP_FAKE_SCENARIO = "ok";
 	process.env.ACP_FAKE_LOG = fakeLog;
@@ -143,6 +145,7 @@ exit 1
 		try {
 			await fireShutdown(cwdA);
 		} finally {
+			homedirSpy.mockRestore();
 			process.chdir(prevCwd);
 			for (const [k, prev] of prevEnv) {
 				if (prev === undefined) delete process.env[k];
