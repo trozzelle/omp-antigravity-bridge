@@ -113,8 +113,10 @@ export interface RealmSession {
 	attachSideReads(surface: Pick<McpBridgeDeps, "listTools" | "onToolCall">): { port: number; token: string; remove(): void } | undefined;
 	attachBridge(deps: McpBridgeDeps, log: (event: string, data?: unknown) => void): Promise<BridgeAttachResult>;
 	/** Scope this member's codemode native-tool routing policy so prewarming
-	 *  never leaks denials onto another session or survives member departure. */
-	setCodemodeNativePolicy(state: CodemodePolicyState | null): void;
+	 *  never leaks denials onto another session or survives member departure.
+	 *  Optional because a live `/reload-plugins` can reuse a previous release's
+	 *  in-memory realm whose sessions predate this method. */
+	setCodemodeNativePolicy?(state: CodemodePolicyState | null): void;
 	/** Attribute a summarizer call (compaction, branch summary) to this session: pi mints a fresh routing id, but its AbortSignal reaches streamSimple unchanged. */
 	claim(signal: AbortSignal | undefined): void;
 	leave(): Promise<void>;
@@ -480,7 +482,16 @@ function refusedStream(model: Model<Api>, message: string): AssistantMessageEven
 }
 
 function isRealm(value: unknown): value is Realm {
-	return typeof value === "object" && value !== null && Reflect.get(value, REALM_BRAND) === true;
+	if (typeof value !== "object" || value === null || Reflect.get(value, REALM_BRAND) !== true) return false;
+	const candidate = value as Partial<BridgeRealm>;
+	return (
+		typeof candidate.join === "function" &&
+		typeof candidate.streamSimple === "function" &&
+		typeof candidate.setApprovalGateTools === "function" &&
+		typeof candidate.approvalGateTools === "function" &&
+		typeof candidate.setCodemodeNativePolicy === "function" &&
+		typeof candidate.codemodeNativePolicy === "function"
+	);
 }
 
 /** This realm's bridge runtime, created on first use. */

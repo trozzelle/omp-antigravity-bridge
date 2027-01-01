@@ -348,7 +348,7 @@ describe("bridge listener", () => {
 		// Prewarmed session latches codemode deny (with codemode active) while idle.
 		const policy = activeCodemodePolicy(["codemode", "read", "write", "edit", "bash"]);
 		expect(policy).not.toBeNull();
-		prewarmSession.setCodemodeNativePolicy(policy);
+		prewarmSession.setCodemodeNativePolicy?.(policy);
 
 		// Another session without codemode policy is streaming: its approval must NOT be policy-denied.
 		Object.assign(active.state, { active: true, conversation: "conv-other" });
@@ -375,6 +375,71 @@ describe("bridge listener", () => {
 		expect(calls).toContain(`reloaded_probe:approval:${reloadedTicket}`);
 		await reloadedSession.leave();
 		await activeSession.leave();
+	});
+
+	it("handles a pre-reload global realm whose sessions lack setCodemodeNativePolicy without throwing during session_start", async () => {
+		const home = path.join(tmp, "home");
+		const agentDir = path.join(tmp, "agent");
+		const ws = path.join(tmp, "ws");
+		fs.mkdirSync(path.join(agentDir, "antigravity-bridge"), { recursive: true });
+		fs.mkdirSync(home, { recursive: true });
+		fs.mkdirSync(ws, { recursive: true });
+		fs.writeFileSync(
+			path.join(agentDir, "antigravity-bridge", "config.json"),
+			JSON.stringify({ engine: "acp", bridgeTools: "none", approvals: { gateMode: "off" } }),
+		);
+		// Wrap join() to omit setCodemodeNativePolicy, matching a previous release's in-memory realm.
+		const realRealm = ompRealm();
+		const origJoin = realRealm.join.bind(realRealm);
+		const joinSpy = vi.spyOn(realRealm, "join").mockImplementation((port) => {
+			const session = origJoin(port);
+			return {
+				attachSideReads: session.attachSideReads,
+				attachBridge: session.attachBridge,
+				claim: session.claim,
+				leave: session.leave,
+			};
+		});
+		const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(home);
+		const prevEngine = process.env.AGY_ENGINE;
+		process.env.AGY_ENGINE = "acp";
+		__setHostForTests("omp");
+		const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<void> | void>>();
+		const pi = new Proxy(
+			{
+				pi: {},
+				registerProvider: () => {},
+				registerTool: () => {},
+				registerCommand: () => {},
+				registerMessageRenderer: () => {},
+				getAllTools: () => [],
+				getActiveTools: () => [],
+				getCommands: () => [],
+				on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<void> | void) => {
+					const list = handlers.get(name) ?? [];
+					list.push(fn);
+					handlers.set(name, list);
+				},
+			},
+			{
+				get(target, prop, receiver) {
+					if (prop in target) return Reflect.get(target, prop, receiver);
+					return () => {};
+				},
+			},
+		) as unknown as ExtensionAPI;
+		try {
+			await extensionFactory(pi);
+			for (const fn of handlers.get("session_start") ?? []) {
+				await fn({}, { cwd: ws, hasUI: false, model: { provider: "other" }, sessionManager: { getSessionId: () => "sid-legacy", getEntries: () => [] } });
+			}
+		} finally {
+			for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, { cwd: ws, hasUI: false });
+			joinSpy.mockRestore();
+			homedirSpy.mockRestore();
+			if (prevEngine === undefined) delete process.env.AGY_ENGINE;
+			else process.env.AGY_ENGINE = prevEngine;
+		}
 	});
 });
 

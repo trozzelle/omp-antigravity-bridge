@@ -41,20 +41,40 @@ export function resolveWindowsTaskkillPath(env: NodeJS.ProcessEnv = process.env)
 	return path.win32.join(root, "System32", "taskkill.exe");
 }
 
-const killAllLiveAgy = (liveStore[LIVE_AGY_HOOK_KEY] as (() => void) | undefined) ?? (() => {
-	for (const child of liveAgy) {
-		if (process.platform === "win32" && child.pid) {
-			const taskkill = resolveWindowsTaskkillPath();
-			if (taskkill) {
-				try {
-					spawnSync(taskkill, ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
-					continue;
-				} catch {
-					/* fall through to child.kill */
-				}
+/** Kill one tracked agy child on exit: on Windows try trusted absolute
+ *  taskkill.exe first and fall back to killAgyTree whenever taskkill is
+ *  unavailable, fails to spawn (res.error), or exits non-zero. */
+export function killTrackedAgyChild(
+	child: ChildProcess,
+	opts: {
+		platform?: NodeJS.Platform;
+		env?: NodeJS.ProcessEnv;
+		runTaskkill?: (exe: string, args: string[]) => { error?: Error; status: number | null };
+		fallbackKill?: (child: ChildProcess) => void;
+	} = {},
+): void {
+	const platform = opts.platform ?? process.platform;
+	const fallback = opts.fallbackKill ?? killAgyTree;
+	if (platform === "win32" && child.pid) {
+		const taskkill = resolveWindowsTaskkillPath(opts.env);
+		if (taskkill) {
+			try {
+				const run =
+					opts.runTaskkill ??
+					((exe, args) => spawnSync(exe, args, { windowsHide: true }));
+				const res = run(taskkill, ["/pid", String(child.pid), "/T", "/F"]);
+				if (!res.error && res.status === 0) return;
+			} catch {
+				/* fall through to child.kill */
 			}
 		}
-		killAgyTree(child);
+	}
+	fallback(child);
+}
+
+const killAllLiveAgy = (liveStore[LIVE_AGY_HOOK_KEY] as (() => void) | undefined) ?? (() => {
+	for (const child of liveAgy) {
+		killTrackedAgyChild(child);
 	}
 });
 liveStore[LIVE_AGY_HOOK_KEY] = killAllLiveAgy;

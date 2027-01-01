@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
-import { resolveWindowsTaskkillPath } from "../src/agy-spawn.ts";
+import { killTrackedAgyChild, resolveWindowsTaskkillPath } from "../src/agy-spawn.ts";
 
 const agySpawnUrl = new URL("../src/agy-spawn.ts", import.meta.url).href;
 const mcpServerUrl = new URL("../src/mcp-server.ts", import.meta.url).href;
@@ -230,4 +230,47 @@ test("resolveWindowsTaskkillPath resolves absolute System32 taskkill.exe and rej
 	assert.equal(resolveWindowsTaskkillPath({ SystemRoot: ".\\Windows" }), undefined);
 	assert.equal(resolveWindowsTaskkillPath({ SystemRoot: "Windows" }), undefined);
 	assert.equal(resolveWindowsTaskkillPath({}), undefined);
+});
+
+test("killTrackedAgyChild skips fallback only when Windows taskkill exits 0 without error", () => {
+	const fakeChild = { pid: 4242 } as unknown as import("node:child_process").ChildProcess;
+	const seen: Array<{ exe: string; args: string[] }> = [];
+	let fallbacks = 0;
+
+	// Success: skips fallback.
+	killTrackedAgyChild(fakeChild, {
+		platform: "win32",
+		env: { SystemRoot: "C:\\Windows" },
+		runTaskkill: (exe, args) => {
+			seen.push({ exe, args });
+			return { status: 0 };
+		},
+		fallbackKill: () => {
+			fallbacks += 1;
+		},
+	});
+	assert.deepEqual(seen, [{ exe: "C:\\Windows\\System32\\taskkill.exe", args: ["/pid", "4242", "/T", "/F"] }]);
+	assert.equal(fallbacks, 0);
+
+	// spawnSync returns error object (ENOENT): runs fallback.
+	killTrackedAgyChild(fakeChild, {
+		platform: "win32",
+		env: { SystemRoot: "C:\\Windows" },
+		runTaskkill: () => ({ error: new Error("ENOENT"), status: null }),
+		fallbackKill: () => {
+			fallbacks += 1;
+		},
+	});
+	assert.equal(fallbacks, 1);
+
+	// spawnSync exits non-zero: runs fallback.
+	killTrackedAgyChild(fakeChild, {
+		platform: "win32",
+		env: { SystemRoot: "C:\\Windows" },
+		runTaskkill: () => ({ status: 128 }),
+		fallbackKill: () => {
+			fallbacks += 1;
+		},
+	});
+	assert.equal(fallbacks, 2);
 });
