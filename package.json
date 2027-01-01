@@ -1,6 +1,6 @@
 {
   "name": "omp-antigravity-bridge",
-  "version": "1.24.7-omp",
+  "version": "1.24.10-omp",
   "description": "OMP port of @estebanforge/pi-antigravity-bridge. Gemini provider bridge for Pi over Google's official Antigravity ACP. Use antigravity/* models in Pi with full /model picker and tool support. ToS-compliant.",
   "keywords": [
     "pi-package",
@@ -53,7 +53,7 @@
     }
   },
   "dependencies": {
-    "@estebanforge/pi-ask-shared": "^0.1.10",
+    "@estebanforge/pi-ask-shared": "^0.1.11",
     "@estebanforge/pi-tui-dialogs": "^0.1.4",
     "@modelcontextprotocol/sdk": "^1.31.0",
     "diff": "^8.0.4"

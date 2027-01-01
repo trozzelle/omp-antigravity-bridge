@@ -25,6 +25,7 @@ import { JsonRpcResponseError, JsonRpcSession, JsonRpcTimeoutError } from "./jso
 import { mergeGateGroupIntoAcpHome } from "../approval-hook.ts";
 import { stageLeanAgentInHome } from "../lean-agent.ts";
 import { removeStagedAgyHome, stageAgyHome } from "./home.ts";
+import { stageSealedHome } from "./sealed.ts";
 import { withLoopbackNoProxy } from "../proxy-env.ts";
 import { normalizeElicitationResponse, parseElicitationRequest, type AcpElicitationHandler, type AcpElicitationResponse } from "./elicitation.ts";
 
@@ -73,6 +74,11 @@ export interface AcpConnectionOptions {
 	binArgs?: string[];
 	/** Native agy only: filter per-pid bridges out of inherited global MCP. */
 	isolateHome?: boolean | { geminiHome?: string; parentDir?: string; stableTag?: string; keepOnExit?: boolean; shouldKeepHome?: () => boolean; readOnlySide?: boolean | { denyAllNative?: boolean; allowOffloadedRead?: boolean } };
+	/** Sealed isolated completion (issue #92): sealed home (no global MCP,
+	 *  no global hooks/agents/instructions), no gate hooks, no extra hooks,
+	 *  a no-tools agent file and a deny-all PreToolUse hook. Requires
+	 *  isolateHome. */
+	sealed?: boolean;
 	/** Lean agent mode: stage this agent file into the isolated home and run
 	 *  agy with `--agent <name>`. Undefined = off (the default agent). The
 	 *  file must exist before spawn (an unknown --agent makes session/new
@@ -204,6 +210,8 @@ export class AcpConnection {
 	#replayUpdates: ((update: unknown) => void) | undefined;
 	/** Sessions this server process created or loaded and may reuse without session/load (issue #21). */
 	#heldSessions = new Set<string>();
+	/** Server-reported config values per session for cacheable options (model, thought_level). */
+	#configValues = new Map<string, Map<string, string>>();
 	agentInfo: Record<string, unknown> | undefined;
 	/** Last known mode/model config echo from set_config_option results. */
 	lastConfigOptions: unknown = undefined;
@@ -264,28 +272,41 @@ export class AcpConnection {
 		if (this.#opts.leanAgent && !this.#opts.isolateHome) {
 			throw new Error("lean agent mode requires an isolated home (isolateHome)");
 		}
+		if (this.#opts.sealed && this.#opts.leanAgent) {
+			throw new Error("sealed mode cannot stage a lean agent");
+		}
 		let keepOnExit = false;
 		if (this.#opts.isolateHome) {
 			const isoOpts = typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {};
 			keepOnExit = isoOpts.keepOnExit === true;
 			this.#shouldKeepHome = isoOpts.shouldKeepHome;
-			this.#stagedHome = stageAgyHome(isoOpts);
-			// Deliver this session's approval gate group into the staged home:
-			// the ACP server honors hooks from config/hooks.json there (issue
-			// #18). No-op when the gate is off. A merge failure must not leak
-			// the staged home: release it and rethrow so the turn fails closed
-			// the same way a spawn failure does.
-			try {
-				if (!isoOpts.readOnlySide) mergeGateGroupIntoAcpHome(this.#stagedHome);
-			} catch (err) {
-				this.#releaseHome();
-				throw err;
-			}
-			if (this.#opts.extraStagedHooks) {
+			const sealed = this.#opts.sealed === true;
+			this.#stagedHome = stageAgyHome({ ...isoOpts, sealed });
+			if (sealed) {
 				try {
-					this.#opts.extraStagedHooks(this.#stagedHome);
+					stageSealedHome(this.#stagedHome);
 				} catch (err) {
-					this.#opts.log("extra-staged-hooks-failed", { error: err instanceof Error ? err.message : String(err) });
+					this.#releaseHome();
+					throw err;
+				}
+			} else {
+				// Deliver this session's approval gate group into the staged home:
+				// the ACP server honors hooks from config/hooks.json there (issue
+				// #18). No-op when the gate is off. A merge failure must not leak
+				// the staged home: release it and rethrow so the turn fails closed
+				// the same way a spawn failure does.
+				try {
+					if (!isoOpts.readOnlySide) mergeGateGroupIntoAcpHome(this.#stagedHome);
+				} catch (err) {
+					this.#releaseHome();
+					throw err;
+				}
+				if (this.#opts.extraStagedHooks) {
+					try {
+						this.#opts.extraStagedHooks(this.#stagedHome);
+					} catch (err) {
+						this.#opts.log("extra-staged-hooks-failed", { error: err instanceof Error ? err.message : String(err) });
+					}
 				}
 			}
 			if (this.#opts.leanAgent) {
@@ -302,6 +323,8 @@ export class AcpConnection {
 				}
 			}
 			args.push("--gemini-dir", this.#stagedHome);
+		} else if (this.#opts.sealed) {
+			throw new Error("sealed mode requires an isolated home (isolateHome)");
 		}
 		let child: ChildProcess;
 		try {
@@ -451,6 +474,7 @@ export class AcpConnection {
 	/** Forget a held session after a failure; the next touch reloads it. */
 	dropSession(sessionId: string): void {
 		this.#heldSessions.delete(sessionId);
+		this.#configValues.delete(sessionId);
 	}
 
 	/** True when this process already created or loaded `sessionId`. */
@@ -478,6 +502,7 @@ export class AcpConnection {
 	}
 
 	async loadSession(sessionId: string, cwd: string): Promise<void> {
+		this.#configValues.delete(sessionId);
 		this.#updateSessionId = sessionId;
 		this.updateSuppression = true;
 		try {
@@ -550,6 +575,7 @@ export class AcpConnection {
 	/** Load a session to collect its history replay. The caller forks and
 	 *  drops it; the next normal turn loads the fork with bridge MCP servers. */
 	async replaySession(sessionId: string, cwd: string, onUpdate: (update: unknown) => void): Promise<void> {
+		this.#configValues.delete(sessionId);
 		const prevSessionId = this.#updateSessionId;
 		const prevSuppression = this.#suppressUpdates;
 		this.#updateSessionId = sessionId;
@@ -563,19 +589,41 @@ export class AcpConnection {
 			);
 			this.#heldSessions.add(sessionId);
 		} finally {
+			this.#configValues.delete(sessionId);
 			this.#replayUpdates = undefined;
 			this.#updateSessionId = prevSessionId;
 			this.updateSuppression = prevSuppression;
 		}
 	}
 
+	#recordConfigOptions(sessionId: string, configOptions: unknown): void {
+		if (!Array.isArray(configOptions)) return;
+		const next = new Map<string, string>();
+		for (const item of configOptions) {
+			if (typeof item !== "object" || item === null) continue;
+			const entry = item as { id?: unknown; currentValue?: unknown };
+			if (typeof entry.id === "string" && typeof entry.currentValue === "string") {
+				next.set(entry.id, entry.currentValue);
+			}
+		}
+		this.#configValues.set(sessionId, next);
+	}
+
 	async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
+		// mode stays uncached because current_mode_update is ignored and could drift silently.
+		if (
+			(configId === "model" || configId === "thought_level") &&
+			this.#configValues.get(sessionId)?.get(configId) === value
+		) {
+			return;
+		}
 		const result = (await this.guarded(
 			"session/set_config_option",
 			{ sessionId, configId, value },
 			this.#sessionOpTimeoutMs(),
 		)) as Record<string, unknown> | undefined;
 		this.lastConfigOptions = result?.configOptions;
+		this.#recordConfigOptions(sessionId, result?.configOptions);
 	}
 
 	/** No request timeout on purpose: the driver's overall/idle timers govern
