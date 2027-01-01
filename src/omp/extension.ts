@@ -10,6 +10,7 @@ import { initHost, isOmpHost } from "./host.ts";
 import { ModelChangeTracker } from "./model-change.ts";
 import { createOneshotProvider } from "./oneshot-driver.ts";
 import { createSideReads, type SideReadDeps } from "./side-reads.ts";
+import { resolveOmpStructuredTool } from "./structured-tool.ts";
 import type { BridgeStreamSimple } from "../runtime.ts";
 import { loadTextWrap } from "./rows.ts";
 import { isWorkerRealm, type SessionKind } from "./runtime.ts";
@@ -57,7 +58,7 @@ export function createOmpOneshots(
 	return {
 		streamSimple: (model, context, options, route) =>
 			side?.tryStream(model, context, options) ??
-			(route?.foreign === true && deps.hasPendingPark?.()
+			((route?.foreign === true && deps.hasPendingPark?.()) || resolveOmpStructuredTool(context, options, route) !== undefined
 				? fallback
 				: (stream?.streamSimple ?? fallback))(model, context, options, route),
 		async close() {

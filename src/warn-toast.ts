@@ -24,6 +24,8 @@ export function warnToastText(event: string, data?: unknown): string | null {
 		return "Antigravity process exited unexpectedly";
 	}
 	if (event === "turn-error") {
+		// Returned directly to the calling tool/side-request via AssistantMessage.errorMessage.
+		if (d.reason === "nested-completion-tools-unsupported") return null;
 		return `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
 	}
 	if (event === "acp-message-over-budget") {
