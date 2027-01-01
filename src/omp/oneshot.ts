@@ -13,18 +13,38 @@ import { ACP_DIGEST_UNCAPPED } from "../acp/message-budget.ts";
 import { contextTools, isOmpCompactionSummary, isOmpSnapcompactSummary } from "./context.ts";
 import { isOmpHost } from "./host.ts";
 
+/** True for an OMP agent-loop provider call (main session, in-process
+ *  subagent, or worker-thread subagent forwarded through model-registry-mirror):
+ *  OMP's agent loop always passes `getToolContext`, which crosses the worker
+ *  link as a remote function. Direct nested completions (`completeSimple` /
+ *  `streamSimple` from a tool) never pass it. */
+export function isOmpAgentLoopCall(options: unknown): boolean {
+	if (!isOmpHost() || typeof options !== "object" || options === null) return false;
+	return typeof (options as { getToolContext?: unknown }).getToolContext === "function";
+}
+
 /** An OMP call outside the agent loop: no tools and no `getToolContext`
  *  option (the agent loop always passes one). */
 export function isOmpOneshotCall(context: TranscriptContext, options: unknown): boolean {
-	if (!isOmpHost() || contextTools(context).length > 0) return false;
-	const getToolContext: unknown =
-		typeof options === "object" && options !== null && "getToolContext" in options ? options.getToolContext : undefined;
-	return typeof getToolContext !== "function";
+	return isOmpHost() && contextTools(context).length === 0 && !isOmpAgentLoopCall(options);
 }
 
 /** OMP `/btw` side turn: session id `<id>:side:<hex>`. */
 export function isSideTurnSession(sessionId: string | undefined): boolean {
 	return isOmpHost() && typeof sessionId === "string" && sessionId.includes(":side:");
+}
+
+/** Explicit ephemeral flags: compaction / branch summaries (`cacheRetention: "none"`),
+ *  cache warming (`disableContinuation: true`), and OMP `/btw` side turns. Unlike
+ *  the implicit `isOmpOneshotCall` heuristic, these never consume a live pending park. */
+export function isExplicitEphemeralCall(
+	options: { cacheRetention?: string; disableContinuation?: boolean; sessionId?: string } | undefined,
+): boolean {
+	return (
+		options?.cacheRetention === "none" ||
+		options?.disableContinuation === true ||
+		isSideTurnSession(options?.sessionId)
+	);
 }
 
 /** Body of an OMP handoff summary (between the `<handoff>` lines), or
@@ -45,12 +65,7 @@ export function isEphemeralCall(
 	context: TranscriptContext,
 	options: { cacheRetention?: string; disableContinuation?: boolean; sessionId?: string } | undefined,
 ): boolean {
-	return (
-		options?.cacheRetention === "none" ||
-		options?.disableContinuation === true ||
-		isOmpOneshotCall(context, options) ||
-		isSideTurnSession(options?.sessionId)
-	);
+	return isExplicitEphemeralCall(options) || isOmpOneshotCall(context, options);
 }
 
 /** ACP digest cap for OMP's `/handoff`: uncapped (the room left in the

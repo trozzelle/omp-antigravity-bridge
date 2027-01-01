@@ -122,6 +122,12 @@ export interface AcpConfig {
 	 *  sits in a gray area of the Antigravity Additional Terms §6 (README,
 	 *  Lean agent mode section). */
 	leanAgentOptIn: boolean;
+	/** Fold pi's system prompt (carrier-scrubbed, issue #30) into the staged
+	 *  lean agent file so it survives AGY compaction instead of riding turn-1
+	 *  user text. Active only when both acp.leanAgentOptIn and systemPrompt
+	 *  are enabled; non-lean ACP is untouched. Default false. Env
+	 *  AGY_ACP_LEAN_SYSTEM_PROMPT wins over the file. Config/env only. */
+	leanSystemPrompt: boolean;
 	/** Opt-in ACP form elicitation: advertise the client capability and answer
 	 *  agy's structured questions through pi dialogs. Default false. Env
 	 *  AGY_ACP_ELICITATION wins over the file. */
@@ -157,9 +163,9 @@ export interface AgyConfig {
 	 *  without review. The ask tool withholds the flag on plan runs;
 	 *  accept-edits runs need it to avoid hanging on the unanswerable prompt. */
 	skipPermissions: boolean;
-	/** AskAntigravity tool: default model alias (flash/pro/gemini or exact). */
+	/** AskAntigravity tool: default model (exact slug or bare base slug). */
 	defaultModel: string;
-	/** AskAntigravity tool: default thinking tier when the alias names none. */
+	/** AskAntigravity tool: default thinking tier when the model names none. */
 	defaultThinking: ThinkingTier;
 	/** Register the AskAntigravity one-shot delegation tool. Default on.
 	 *  off removes the tool entirely for users who want only the provider
@@ -293,8 +299,12 @@ export interface AgyConfig {
 	codemodeNativeTools: CodemodeNativeTools;
 	/** Extra native tools the codemode routing policy denies (issue #88), as
 	 *  native tool name -> Pi tool name (denied only while that Pi tool is
-	 *  active) or true (always denied while the policy is active). Only used
-	 *  while codemodeNativeTools is "deny"; default {} (no change). */
+	 *  active) or true (always denied while the policy is active). A rule
+	 *  object adds an argument-aware exemption (issue #93): `read_file` with
+	 *  `allowExtensions` passes files with those extensions, `invoke_subagent`
+	 *  with `allowTypes` passes only those TypeName values (plus optional
+	 *  `piTool` on extra tools). Only used while codemodeNativeTools is
+	 *  "deny"; default {} (no change). */
 	codemodeNativeRules: CodemodeNativeRules;
 }
 
@@ -341,6 +351,7 @@ const DEFAULTS: AgyConfig = {
 		sessionRetryOnTimeout: false,
 		digestMaxChars: 24_000,
 		leanAgentOptIn: false,
+		leanSystemPrompt: false,
 		elicitation: false,
 	},
 };
@@ -766,6 +777,18 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 	if (parseBoolishLiteral(process.env.AGY_ACP_LEAN_AGENT) === true) {
 		parseWarnings.push("AGY_ACP_LEAN_AGENT is retired and ignored; unset it, or set AGY_ACP_LEAN_AGENT_OPT_IN to enable lean");
 	}
+	const envLeanSystemPrompt = process.env.AGY_ACP_LEAN_SYSTEM_PROMPT;
+	const leanSystemPrompt =
+		envLeanSystemPrompt === undefined
+			? parseBoolish(fileAcp.leanSystemPrompt, "acp.leanSystemPrompt", DEFAULTS.acp.leanSystemPrompt, parseWarnings)
+			: (parseBoolishLiteral(envLeanSystemPrompt) ?? (() => {
+				// Issue #23 convention: junk falls back to the default AND warns.
+				parseWarnings.push(`AGY_ACP_LEAN_SYSTEM_PROMPT: ${JSON.stringify(envLeanSystemPrompt)} is not a recognized boolean (true/false, on/off, 1/0); using default ${DEFAULTS.acp.leanSystemPrompt}`);
+				return DEFAULTS.acp.leanSystemPrompt;
+			})());
+	if (leanSystemPrompt && !leanAgentOptIn) {
+		parseWarnings.push("acp.leanSystemPrompt: ignored unless acp.leanAgentOptIn is enabled (lean ACP mode)");
+	}
 	const envElicitation = process.env.AGY_ACP_ELICITATION;
 	const elicitation =
 		envElicitation === undefined
@@ -774,7 +797,7 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 				parseWarnings.push(`AGY_ACP_ELICITATION: ${JSON.stringify(envElicitation)} is not a recognized boolean (true/false, on/off, 1/0); using default ${DEFAULTS.acp.elicitation}`);
 				return DEFAULTS.acp.elicitation;
 			})());
-	const acp: AcpConfig = { usageEstimate, sessionTimeoutMs, sessionRetryOnTimeout, digestMaxChars, leanAgentOptIn, elicitation };
+	const acp: AcpConfig = { usageEstimate, sessionTimeoutMs, sessionRetryOnTimeout, digestMaxChars, leanAgentOptIn, leanSystemPrompt, elicitation };
 	Object.assign(acp, loadOmpAcp(fileAcp));
 
 	// Custom agent for stream-json turns (--agent). Env wins over the file
@@ -868,6 +891,10 @@ export function saveConfig(patch: ConfigPatch, configFile: string = configPath()
 			patchAcp?.leanAgentOptIn
 				?? parseBoolishLiteral(fileAcp.leanAgentOptIn)
 				?? DEFAULTS.acp.leanAgentOptIn,
+		leanSystemPrompt:
+			patchAcp?.leanSystemPrompt
+				?? parseBoolishLiteral(fileAcp.leanSystemPrompt)
+				?? DEFAULTS.acp.leanSystemPrompt,
 		elicitation:
 			patchAcp?.elicitation
 				?? parseBoolishLiteral(fileAcp.elicitation)

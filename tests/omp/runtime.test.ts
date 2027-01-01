@@ -5,10 +5,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream, normalizeContext, type Api, type Model } from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import extensionFactory from "../../extensions/index.ts";
 import { sweepWorkspaceGateGroups } from "../../src/approval-hook.ts";
 import { bridgeMcpConfigDir, sweepStaleBridgeDirs, TOKEN_HEADER, type McpBridgeDeps } from "../../src/mcp-server.ts";
+import { createOmpOneshots } from "../../src/omp/extension.ts";
 import { __setHostForTests } from "../../src/omp/host.ts";
 import { __setThreadForTests, pidTag, sessionKindOf } from "../../src/omp/runtime.ts";
 import {
@@ -17,8 +20,13 @@ import {
 	bridgeRealm as ompRealm,
 	type BridgeAttachResult,
 	type BridgeEndpoint,
+	type BridgeRoute,
+	type BridgeStreamSimple,
 	type SessionPort,
 } from "../../src/runtime.ts";
+import type { DriverSnapshot, DriverTurnRequest, TurnDriver, TurnHandle, TurnOutcome } from "../../src/driver-types.ts";
+import { createStreamSimple, ToolRoundTrips } from "../../src/provider.ts";
+import { SessionStore } from "../../src/sessions.ts";
 
 const model: Model<Api> = {
 	id: "gemini-flash",
@@ -367,5 +375,372 @@ describe("sessionKindOf", () => {
 		expect(sessionKindOf({ hasUI: true })).toBe("main");
 		expect(sessionKindOf({ agent: { kind: "main" } })).toBe("main");
 		expect(sessionKindOf({ agent: { kind: "sub" } })).toBe("sub");
+	});
+});
+
+describe("createOmpOneshots", () => {
+	it("forwards foreign route metadata to the ACP fallback on ephemeral nested calls", async () => {
+		__setHostForTests("omp");
+		const routes: Array<BridgeRoute | undefined> = [];
+		const fallback: BridgeStreamSimple = (_m, _c, _o, route) => {
+			routes.push(route);
+			return createAssistantMessageEventStream();
+		};
+		const oneshots = createOmpOneshots(true, fallback, {
+			engine: "acp",
+			bin: "agy",
+			leanAgent: false,
+			attachSideReads: () => undefined,
+			tools: () => [],
+			entries: [],
+			store: new SessionStore(),
+			log: () => {},
+		});
+		expect(oneshots).toBeDefined();
+		const realm = ompRealm();
+		const session = realm.join({
+			kind: "main",
+			sessionId: () => "sid-parent",
+			streamSimple: fallback,
+			oneshot: oneshots!.streamSimple,
+			hasActiveTurn: () => true,
+			conversationId: () => "conv-parent",
+		});
+		try {
+			realm.streamSimple(model, context, { cacheRetention: "none", sessionId: "sid-foreign" });
+			realm.streamSimple(model, context, { cacheRetention: "none" });
+			realm.streamSimple(model, context, { cacheRetention: "none", sessionId: "sid-parent" });
+			expect(routes).toEqual([{ foreign: true }, { foreign: true }, { foreign: false }]);
+		} finally {
+			await oneshots!.close();
+			await session.leave();
+		}
+	});
+
+	it("routes foreign nested completions on stream-json to fallback while a parent turn is parked", async () => {
+		__setHostForTests("omp");
+		const fallbackRoutes: Array<BridgeRoute | undefined> = [];
+		const fallback: BridgeStreamSimple = (_m, _c, _o, route) => {
+			fallbackRoutes.push(route);
+			return createAssistantMessageEventStream();
+		};
+		let parked = true;
+		const oneshots = createOmpOneshots(true, fallback, {
+			engine: "stream-json",
+			bin: "agy",
+			leanAgent: false,
+			attachSideReads: () => undefined,
+			tools: () => [],
+			entries: [],
+			store: new SessionStore(),
+			log: () => {},
+			hasPendingPark: () => parked,
+		});
+		expect(oneshots).toBeDefined();
+		const realm = ompRealm();
+		const session = realm.join({
+			kind: "main",
+			sessionId: () => "sid-parent",
+			streamSimple: fallback,
+			oneshot: oneshots!.streamSimple,
+			hasActiveTurn: () => parked,
+			conversationId: () => "conv-parent",
+		});
+		try {
+			realm.streamSimple(model, context, { cacheRetention: "none", sessionId: "sid-foreign" });
+			realm.streamSimple(model, context, { cacheRetention: "none" });
+			expect(fallbackRoutes).toEqual([{ foreign: true }, { foreign: true }]);
+			// Unparked foreign and same-session ephemeral calls stay on OneshotDriver, not fallback.
+			parked = false;
+			const aborted = AbortSignal.abort();
+			realm.streamSimple(model, context, { cacheRetention: "none", sessionId: "sid-foreign", signal: aborted });
+			realm.streamSimple(model, context, { cacheRetention: "none", sessionId: "sid-parent", signal: aborted });
+			expect(fallbackRoutes).toEqual([{ foreign: true }, { foreign: true }]);
+		} finally {
+			await oneshots!.close();
+			await session.leave();
+		}
+	});
+});
+
+describe("OMP worker-realm ACP prewarm guard", () => {
+	it("skips session_start ACP prewarm in OMP worker-thread subagent realms", async () => {
+		const home = path.join(tmp, "home");
+		const agentDir = path.join(tmp, "agent");
+		const ws = path.join(tmp, "ws");
+		const spawnLog = path.join(tmp, "agy-spawns.log");
+		const shim = path.join(tmp, "agy-shim");
+		fs.mkdirSync(path.join(agentDir, "antigravity-bridge"), { recursive: true });
+		fs.mkdirSync(home, { recursive: true });
+		fs.mkdirSync(ws, { recursive: true });
+		fs.writeFileSync(
+			path.join(agentDir, "antigravity-bridge", "config.json"),
+			JSON.stringify({ engine: "acp", bridgeTools: "none", approvals: { gateMode: "off" } }),
+		);
+		fs.writeFileSync(
+			shim,
+			[
+				"#!/bin/sh",
+				`echo "$@" >> "${spawnLog}"`,
+				'if [ "$1" = "--version" ]; then echo "1.6.7"; exit 0; fi',
+				"exit 1",
+				"",
+			].join("\n"),
+			{ mode: 0o755 },
+		);
+		const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(home);
+		const prevBin = process.env.AGY_BIN;
+		const prevEngine = process.env.AGY_ENGINE;
+		process.env.AGY_BIN = shim;
+		process.env.AGY_ENGINE = "acp";
+		__setHostForTests("omp");
+		__setThreadForTests({ isMainThread: false, threadId: 7 });
+		const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<void> | void>>();
+		const pi = new Proxy(
+			{
+				pi: {},
+				registerProvider: () => {},
+				registerTool: () => {},
+				registerCommand: () => {},
+				registerMessageRenderer: () => {},
+				getAllTools: () => [],
+				getActiveTools: () => [],
+				getCommands: () => [],
+				on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<void> | void) => {
+					const list = handlers.get(name) ?? [];
+					list.push(fn);
+					handlers.set(name, list);
+				},
+			},
+			{
+				get(target, prop, receiver) {
+					if (prop in target) return Reflect.get(target, prop, receiver);
+					return () => {};
+				},
+			},
+		) as unknown as ExtensionAPI;
+		try {
+			await extensionFactory(pi);
+			const prewarmStartLines = fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, "utf8").split("\n").filter(Boolean) : [];
+			for (const fn of handlers.get("session_start") ?? []) {
+				await fn({}, { cwd: ws, hasUI: false, model: { provider: "antigravity" }, sessionManager: { getSessionId: () => "sid-worker", getEntries: () => [] } });
+			}
+			await new Promise((r) => setTimeout(r, 50));
+			const afterLines = fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, "utf8").split("\n").filter(Boolean) : [];
+			const acpSpawns = afterLines.slice(prewarmStartLines.length).filter((line) => line.startsWith("acp"));
+			expect(acpSpawns).toEqual([]);
+		} finally {
+			for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, { cwd: ws, hasUI: false });
+			homedirSpy.mockRestore();
+			if (prevBin === undefined) delete process.env.AGY_BIN;
+			else process.env.AGY_BIN = prevBin;
+			if (prevEngine === undefined) delete process.env.AGY_ENGINE;
+			else process.env.AGY_ENGINE = prevEngine;
+		}
+	});
+});
+
+describe("OMP worker subagent and legacy continuation routing with pending parks", () => {
+	function makeFakeDriver(reply: string) {
+		const runCalls: DriverTurnRequest[] = [];
+		let reentryCalls = 0;
+		let liveHandle: TurnHandle | null = null;
+		let finishLive!: () => void;
+		const driver: TurnDriver = {
+			get state() {
+				return liveHandle ? "running" : "idle";
+			},
+			get activeHandle() {
+				return liveHandle;
+			},
+			onTurnEnd: undefined,
+			async run(req) {
+				runCalls.push(req);
+				let emitted = false;
+				const outcome: TurnOutcome = {
+					status: "OK",
+					conversationId: req.conversationId ?? `conv-${runCalls.length}`,
+					response: reply,
+					finished: true,
+					aborted: false,
+				};
+				return {
+					id: `turn-${runCalls.length}`,
+					async next() {
+						if (emitted) return null;
+						emitted = true;
+						return { type: "text", delta: reply };
+					},
+					pushExternal() {},
+					outcome: Promise.resolve(outcome),
+				};
+			},
+			reentry() {
+				reentryCalls += 1;
+				return liveHandle;
+			},
+			kickIdle() {},
+			snapshot(): DriverSnapshot {
+				return {
+					state: liveHandle ? "running" : "idle",
+					stats: { spawns: 1, turns: runCalls.length, reused: 0, recycles: 0, recycleReasons: {} },
+					lifecycle: [],
+				};
+			},
+			async close() {},
+		};
+		const installLive = () => {
+			let done = false;
+			let emitted = false;
+			let wake: (() => void) | undefined;
+			const outcome = new Promise<TurnOutcome>((resolve) => {
+				finishLive = () => {
+					done = true;
+					liveHandle = null;
+					wake?.();
+					resolve({ status: "OK", conversationId: "conv-parent", response: reply, finished: true, aborted: false });
+				};
+			});
+			liveHandle = {
+				id: "live-parent",
+				async next() {
+					if (!done) await new Promise<void>((r) => { wake = r; });
+					if (!emitted) {
+						emitted = true;
+						return { type: "text", delta: reply };
+					}
+					return null;
+				},
+				pushExternal() {},
+				outcome,
+			};
+		};
+		return { driver, runCalls, getReentryCalls: () => reentryCalls, installLive, finishLive: () => finishLive() };
+	}
+
+	async function drainStream(stream: ReturnType<ReturnType<typeof createStreamSimple>>) {
+		for await (const ev of stream) {
+			if (ev.type === "done") return ev.message;
+			if (ev.type === "error") return ev.error;
+		}
+		throw new Error("stream ended without terminal event");
+	}
+
+	it("does not mistake a tool-bearing OMP worker subagent for a nested completion while parent holds a live pending park", async () => {
+		__setHostForTests("omp");
+		const fake = makeFakeDriver("worker reply");
+		fake.installLive();
+		const roundTrips = new ToolRoundTrips(fake.driver);
+		const ac = new AbortController();
+		const park = roundTrips.onToolCall("park-1", "wait", {}, ac.signal);
+		park.catch(() => {});
+		expect(roundTrips.pendingIds).toEqual(["park-1"]);
+
+		// Model FIFO serialization: driver.run() waits until the live parent handle settles.
+		let parentReleased!: () => void;
+		const parentGate = new Promise<void>((r) => {
+			parentReleased = r;
+		});
+		const baseRun = fake.driver.run.bind(fake.driver);
+		fake.driver.run = async (req) => {
+			if (fake.driver.activeHandle) await parentGate;
+			return baseRun(req);
+		};
+
+		let isolatedCreated = 0;
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-flash" }],
+			store: new SessionStore(path.join(tmp, "sessions.json")),
+			driver: fake.driver,
+			acpDriver: fake.driver,
+			engine: "acp",
+			roundTrips,
+			createIsolatedDriver: () => {
+				isolatedCreated += 1;
+				return fake.driver;
+			},
+		});
+		const workerContext = normalizeContext({
+			messages: [{ role: "user", content: "inspect the diff", timestamp: 0 }],
+			tools: [{ name: "read", description: "read", parameters: { type: "object", properties: {} } as never }],
+		});
+		const workerPending = drainStream(
+			streamSimple(
+				model,
+				workerContext,
+				{ cwd: tmp, sessionId: "sid-worker-subagent", getToolContext: () => ({}) } as never,
+				{ foreign: true },
+			),
+		);
+		// Worker is queued behind the live parent, NOT rejected with nested-completion-tools-unsupported.
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(isolatedCreated).toBe(0);
+		expect(roundTrips.pendingIds).toEqual(["park-1"]);
+
+		// Parent yields the driver (e.g. after escalation/handoff); worker runs on the main driver.
+		fake.finishLive();
+		parentReleased();
+		const msg = await workerPending;
+		expect(msg.stopReason).toBe("stop");
+		expect(isolatedCreated).toBe(0);
+		expect(fake.runCalls).toHaveLength(1);
+		expect(roundTrips.pendingIds).toEqual(["park-1"]);
+		ac.abort();
+	});
+
+	it("lets a legacy no-sessionId toolResult continuation re-enter under OMP while explicit ephemeral calls never consume parks", async () => {
+		__setHostForTests("omp");
+		const fake = makeFakeDriver("parent continued");
+		fake.installLive();
+		const roundTrips = new ToolRoundTrips(fake.driver);
+		const ac = new AbortController();
+		const park = roundTrips.onToolCall("park-legacy", "bash", {}, ac.signal);
+		park.catch(() => {});
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-flash" }],
+			store: new SessionStore(path.join(tmp, "sessions.json")),
+			driver: fake.driver,
+			acpDriver: fake.driver,
+			engine: "acp",
+			roundTrips,
+			createIsolatedDriver: () => fake.driver,
+		});
+		const toolResultContext = normalizeContext({
+			messages: [
+				{
+					role: "toolResult",
+					toolCallId: "park-legacy",
+					toolName: "bash",
+					content: [{ type: "text", text: "ok" }],
+					isError: false,
+					timestamp: 0,
+				},
+			],
+		});
+		// Explicit disableContinuation stays ephemeral and does NOT resolve the park
+		// (fails with no user message instead of re-entering the parked turn).
+		const warmup = await drainStream(
+			streamSimple(model, toolResultContext, { cwd: tmp, disableContinuation: true } as never),
+		);
+		expect(warmup.stopReason).toBe("error");
+		expect(roundTrips.pendingIds).toEqual(["park-legacy"]);
+		expect(fake.getReentryCalls()).toBe(0);
+
+		// Same-sessionId OMP summary (no tools, no getToolContext, carries sessionId) stays ephemeral and never consumes the park.
+		const summary = await drainStream(
+			streamSimple(model, toolResultContext, { cwd: tmp, sessionId: "sid-parent" } as never),
+		);
+		expect(summary.stopReason).toBe("error");
+		expect(roundTrips.pendingIds).toEqual(["park-legacy"]);
+		expect(fake.getReentryCalls()).toBe(0);
+
+		// Legacy no-sessionId continuation (no tools, no getToolContext, no explicit ephemeral flag) re-enters.
+		const pending = drainStream(streamSimple(model, toolResultContext, { cwd: tmp } as never, { foreign: true }));
+		setTimeout(() => fake.finishLive(), 10);
+		const continued = await pending;
+		ac.abort();
+		expect(continued.stopReason).toBe("stop");
+		expect(fake.getReentryCalls()).toBe(1);
 	});
 });

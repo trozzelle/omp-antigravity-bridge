@@ -61,6 +61,7 @@ import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput
 import { carrierScrubInfo, stageSyspromptAgent } from "./sysprompt-agent.ts";
 import { buildImageNote, stagePromptImages } from "./prompt-images.ts";
 import { FAIL_REASON_AGENT_END, preemptParkedTurnForEphemeral } from "./compaction-preempt.ts";
+import { codemodeAllowanceNote } from "./codemode-policy.ts";
 import {
 	compactOmpUserMessageText,
 	contextSystemPrompt,
@@ -89,7 +90,16 @@ import {
 	type FreshDigestContext,
 	type TurnShipment,
 } from "./omp/digest-shipment.ts";
-import { isEphemeralCall, isSideTurnSession, ompHandoffBody, ompHandoffDigestCap, withOneshotSystemPrompt } from "./omp/oneshot.ts";
+import { watchOmpLiveSteering } from "./omp/live-steering.ts";
+import {
+	isExplicitEphemeralCall,
+	isOmpAgentLoopCall,
+	isOmpOneshotCall,
+	isSideTurnSession,
+	ompHandoffBody,
+	ompHandoffDigestCap,
+	withOneshotSystemPrompt,
+} from "./omp/oneshot.ts";
 import { ompSteerCarryText } from "./omp/peer-messages.ts";
 import { hostDefaultBuiltinNames, isOmpDelegationTool } from "./omp/tool-catalog.ts";
 import { ompReexecArgs } from "./omp/native-reexec.ts";
@@ -131,6 +141,53 @@ export function _resetObservationalMemoryWarnedForTesting(): void {
  *  staging (one dir per body) keeps sibling conversations from overwriting
  *  each other's files. */
 const stagedAgentByConversation = new Map<string, string>();
+/** Bounded LRU of the last composed system prompt delivered per ACP
+ *  conversation (feeds sysPromptSuffixDelta; cleared on conversation drop). */
+const DELIVERED_SYS_PROMPT_MAX = 64;
+const deliveredSysPromptByConversation = new Map<string, string>();
+/** Bounded LRU of the scrubbed native system prompt currently pinned to each
+ *  folded lean ACP conversation. Re-sent on every bound fold turn so respawns
+ *  and sibling-turn recycles restore the exact carrier agent hash. */
+const foldedSysPromptByConversation = new Map<string, string>();
+
+function lruSet(map: Map<string, string>, key: string | undefined, value: string | undefined): void {
+	if (!key || !value) return;
+	map.delete(key);
+	map.set(key, value);
+	if (map.size > DELIVERED_SYS_PROMPT_MAX) {
+		const oldest = map.keys().next().value;
+		if (oldest !== undefined) map.delete(oldest);
+	}
+}
+
+function rememberDeliveredSysPrompt(conversationId: string | undefined, prompt: string | undefined): void {
+	lruSet(deliveredSysPromptByConversation, conversationId, prompt);
+}
+
+function rememberFoldedSysPrompt(
+	conversationId: string | undefined,
+	prompt: string | undefined,
+	foldedState?: boolean,
+): void {
+	if (!conversationId) return;
+	if (foldedState === false) {
+		foldedSysPromptByConversation.delete(conversationId);
+		return;
+	}
+	lruSet(foldedSysPromptByConversation, conversationId, prompt);
+}
+
+function forgetConversationSysPrompts(conversationId: string | undefined): void {
+	if (!conversationId) return;
+	deliveredSysPromptByConversation.delete(conversationId);
+	foldedSysPromptByConversation.delete(conversationId);
+}
+
+/** Reset delivered/folded prompt caches for unit testing. */
+export function _resetDeliveredSysPromptsForTests(): void {
+	deliveredSysPromptByConversation.clear();
+	foldedSysPromptByConversation.clear();
+}
 // Update-cap churn warns once per session key (a warn toasts in the pi UI).
 // Never cleared: a compaction rotation keeps the same key, so a second churn
 // episode in the rotated conversation stays silent (the first warn already
@@ -315,6 +372,9 @@ export const SYSTEM_PROMPT_PREAMBLE =
 export const SYSTEM_PROMPT_UPDATE_PREAMBLE =
 	"[The pi session's system prompt has changed. The block below supersedes every earlier pi system prompt block in this conversation: replace all previously stated pi operating instructions and project context with the block below and apply it from now on.]";
 
+export const SYSTEM_PROMPT_DELTA_PREAMBLE =
+	"[The pi session's system prompt has been appended. Apply the additional instructions below on top of the previously stated pi system prompt for the rest of this conversation.]";
+
 /** Update-block ceiling per conversation. Guards a prompt that changes every
  *  turn (timestamp lines, memory-injecting extensions): each update costs N
  *  tokens of permanent context until compaction rotates the conversation, so
@@ -347,7 +407,31 @@ export interface SysPromptPlan {
 	claimUpdates: number | undefined;
 }
 
-export const hashSysPrompt = (sys: string): string => createHash("sha256").update(sys).digest("hex");
+const CODEMODE_NS_HEADER = "Namespaces of tools scripts can call;";
+
+/** Normalize transient MCP status/description lines inside the codemode
+ *  namespace list so connecting->connected transitions do not reship the whole
+ *  system prompt (issue #97). Leaves AGENTS.md and other sections untouched. */
+export function normalizeSysPromptForHash(sys: string): string {
+	const lines = sys.split("\n");
+	let inNamespaces = false;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (!inNamespaces) {
+			if (line.startsWith(CODEMODE_NS_HEADER)) inNamespaces = true;
+			continue;
+		}
+		if (!line.startsWith("- ")) {
+			inNamespaces = false;
+			continue;
+		}
+		lines[i] = line.replace(/^- (mcp__[A-Za-z0-9_-]+)(?=\s*\(connecting:|\s*:).*$/, "- $1");
+	}
+	return lines.join("\n");
+}
+
+export const hashSysPrompt = (sys: string): string =>
+	createHash("sha256").update(normalizeSysPromptForHash(sys)).digest("hex");
 
 /** Pure mid-session system-prompt decision table (issue #45). The digest and
  *  sync paths both call this per turn; the claims land only on delivery
@@ -369,6 +453,17 @@ export function planSystemPrompt(i: SysPromptPlanInput, cap: number = SYS_PROMPT
 }
 
 export const SYSTEM_PROMPT_END = "[END SYSTEM PROMPT]";
+
+/** Return the trimmed appended tail when `current` is a line-bounded suffix
+ *  extension of `previous`; undefined forces the full update block. */
+export function sysPromptSuffixDelta(previous: string | undefined, current: string): string | undefined {
+	if (previous === undefined || previous.length === 0) return undefined;
+	if (!current.startsWith(previous)) return undefined;
+	const tail = current.slice(previous.length);
+	if (!previous.endsWith("\n") && !tail.startsWith("\n")) return undefined;
+	const suffix = tail.replace(/^\n+/, "");
+	return suffix.trim().length > 0 ? suffix : undefined;
+}
 
 /** Brief tool-priority note appended inside every system prompt block: agy
  *  runs embedded in pi, so its native interactive tools never reach the
@@ -432,15 +527,23 @@ export function buildFullPrompt(
 	systemPrompt: string | undefined,
 	digest: string,
 	prompt: string,
-	options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpNote?: string; lean?: boolean; sendEmptySystemPrompt?: boolean; sysPromptUpdate?: boolean; userAppend?: string; elicitation?: boolean },
+	options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpNote?: string; lean?: boolean; sendEmptySystemPrompt?: boolean; sysPromptUpdate?: boolean; sysPromptDelta?: boolean; userAppend?: string; elicitation?: boolean; codemodeAllow?: string },
 ): string {
 	const parts: string[] = [];
-	const notes = toolNotes(options);
-	if (systemPrompt || (options?.sendEmptySystemPrompt && (notes.length > 0 || Boolean(options?.userAppend) || options?.sysPromptUpdate))) {
-		const preamble = options?.sysPromptUpdate ? SYSTEM_PROMPT_UPDATE_PREAMBLE : SYSTEM_PROMPT_PREAMBLE;
-		const block = [systemPrompt, notes, options?.userAppend]
-			.filter((s): s is string => typeof s === "string" && s.length > 0)
-			.join("\n\n");
+	const notes = options?.sysPromptDelta ? "" : toolNotes(options);
+	if (systemPrompt || (!options?.sysPromptDelta && options?.sendEmptySystemPrompt && (notes.length > 0 || Boolean(options?.userAppend) || options?.sysPromptUpdate))) {
+		const preamble = options?.sysPromptDelta
+			? SYSTEM_PROMPT_DELTA_PREAMBLE
+			: options?.sysPromptUpdate
+				? SYSTEM_PROMPT_UPDATE_PREAMBLE
+				: SYSTEM_PROMPT_PREAMBLE;
+		// Delta updates carry only the appended tail; never re-send notes or
+		// the user appendix beside it.
+		const block = options?.sysPromptDelta
+			? systemPrompt ?? ""
+			: [systemPrompt, notes, options?.userAppend]
+					.filter((s): s is string => typeof s === "string" && s.length > 0)
+					.join("\n\n");
 		parts.push(block.length > 0 ? `${preamble}\n\n${block}\n\n${SYSTEM_PROMPT_END}` : `${preamble}\n\n${SYSTEM_PROMPT_END}`);
 	}
 	if (digest) {
@@ -456,13 +559,14 @@ export function buildFullPrompt(
  *  staged agent file (which concatenates the notes without buildFullPrompt).
  *  Lean sessions ship NO notes: every note asserts a typed per-tool surface
  *  a lean agent never has; the staged lean agent body is the protocol. */
-function toolNotes(options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpNote?: string; lean?: boolean; elicitation?: boolean }): string {
+function toolNotes(options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpNote?: string; lean?: boolean; elicitation?: boolean; codemodeAllow?: string }): string {
 	if (options?.lean) return "";
 	const parts = [TOOL_PRIORITY_NOTE];
 	if (options?.elicitation) parts.push(ELICITATION_NOTE);
 	if (options?.acpNote) parts.push(options.acpNote);
 	if (options?.codemodeMixed) parts.push(CODEMODE_MIXED_NOTE);
 	if (options?.codemodeOnly) parts.push(CODEMODE_NOTE);
+	if (options?.codemodeAllow) parts.push(options.codemodeAllow);
 	return parts.join("\n\n");
 }
 
@@ -887,6 +991,8 @@ export interface NativeDisplayEvent {
 	name: string;
 	mcpServer?: string;
 	status: "started" | "completed" | "failed";
+	/** ACP toolCallId for pairing started/completed/failed live statuses. */
+	toolCallId?: string;
 	/** Bridge callId from the tool args (poll calls carry one); lets the
 	 *  extension resolve the polled pi tool via the escalation registry. */
 	callId?: string;
@@ -913,6 +1019,78 @@ export interface NativeDisplayEvent {
  *  completed or failed event the sink took never falls back to the
  *  provider's own thinking label (only a throwing sink does). */
 export type NativeEventSink = (event: NativeDisplayEvent) => unknown;
+
+/** File-path argument of an ACP tool call (observed: `file_path` on edits,
+ *  `AbsolutePath` on view_file). Returns undefined when no path-like arg
+ *  exists. */
+function acpFileArg(args: Record<string, unknown>): string | undefined {
+	for (const [k, v] of Object.entries(args)) {
+		if (typeof v === "string" && v.trim() && /file|path/i.test(k)) return v;
+	}
+	return undefined;
+}
+
+/** Search-target argument of an ACP search call (observed: grep_search's
+ *  `pattern`, search-family `query`). Returns undefined for other calls. */
+function acpQueryArg(args: Record<string, unknown>): string | undefined {
+	for (const [k, v] of Object.entries(args)) {
+		if (typeof v === "string" && v.trim() && /query|pattern/i.test(k)) return v;
+	}
+	return undefined;
+}
+
+function acpCommandArg(args: Record<string, unknown>): string | undefined {
+	return ["CommandLine", "command_line", "command", "cmd"]
+		.map((k) => args[k])
+		.find((v): v is string => typeof v === "string" && v.trim().length > 0);
+}
+
+/** Extract display metadata (path/query/command) for an ACP native tool call. */
+export function acpDisplayMeta(
+	name: string,
+	args: Record<string, unknown>,
+	cwd: string,
+	diffPath?: string,
+): { file?: string; path?: string; query?: string; command?: string } {
+	const editFile = ACP_EDIT_TOOLS.has(name) ? acpFileArg(args) : undefined;
+	const file = diffPath ?? (editFile ? (path.isAbsolute(editFile) ? editFile : path.resolve(cwd, editFile)) : undefined);
+	const command = acpCommandArg(args);
+	// Read/search calls carry no diff; capture their target so the entry keeps
+	// the path/query and the compaction fileOps (#32) can list what agy read.
+	// Allowlist beats arg shape: a rename degrades to no capture, while
+	// shape-matching would list directories and command working dirs as read files.
+	const query = !diffPath && !editFile && !command ? acpQueryArg(args) : undefined;
+	const readArg = !diffPath && !editFile && !command && !query && ACP_READ_TOOLS.has(name) ? acpFileArg(args) : undefined;
+	const readPath = readArg ? (path.isAbsolute(readArg) ? readArg : path.resolve(cwd, readArg)) : undefined;
+	return { file, path: file ?? readPath, query, command };
+}
+
+/** Render the live footer status string for currently running ACP native tools. */
+export function formatActiveNativeToolStatus(
+	activeTools: ReadonlyMap<string, NativeDisplayEvent>,
+): string | undefined {
+	if (activeTools.size === 0) return undefined;
+	let cur: NativeDisplayEvent | undefined;
+	for (const ev of activeTools.values()) cur = ev;
+	if (!cur) return undefined;
+	const firstLine = (value: string | undefined): string | undefined =>
+		value?.split(/\r?\n/, 1)[0]?.trim() || undefined;
+	const cmdOneLine = cur.command ? cur.command.replace(/\s+/g, " ").trim() : undefined;
+	let detail: string | undefined;
+	if (cmdOneLine) {
+		detail = cmdOneLine.length > 240 ? `${cmdOneLine.slice(0, 240)}…` : cmdOneLine;
+	} else if (cur.path) {
+		detail = path.basename(cur.path);
+	} else {
+		const q = firstLine(cur.query);
+		if (q) detail = q.length > 160 ? `${q.slice(0, 160)}…` : q;
+	}
+	if (detail) {
+		const countTag = activeTools.size > 1 ? ` (${activeTools.size})` : "";
+		return `agy ${cur.name}${countTag}: ${detail}`;
+	}
+	return `agy ${cur.name}… (${activeTools.size})`;
+}
 
 export interface StreamSimpleDeps {
 	/** Private OMP /btw driver and round-trip store, never shared with main. */
@@ -941,6 +1119,10 @@ export interface StreamSimpleDeps {
 	engine?: "stream-json" | "acp";
 	/** Lean agent mode, latched at extension load (see DriverDeps). */
 	leanAgent?: boolean;
+	/** Whether the lean resolver can currently stage an agent (false when the
+	 *  bridge listener is down or has no tools). Keeps the inline prompt when
+	 *  false so it is never dropped silently. */
+	canFoldLean?: () => boolean;
 	/** Output-only ACP tool events: display cards or inline thinking traces,
 	 *  never sent to Antigravity or dispatched through Pi's executable tools. */
 	onNativeEvent?: NativeEventSink;
@@ -983,6 +1165,10 @@ export interface StreamSimpleDeps {
 	/** Daily file log sink (src/daily-log.ts). Records pre-dispatch turn
 	 *  errors that never create a driver turn (and so never reach onTurnEnd). */
 	log?: (event: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
+	/** Factory for a sealed, tool-less ACP driver used by a nested completion
+	 *  (issue #92) so it never queues behind the parent's parked turn.
+	 *  Absent: nested calls behind a park are refused with a diagnostic. */
+	createIsolatedDriver?: () => TurnDriver;
 }
 
 // --- G9: no-patch pi-tool round-trips -----------------------------------------
@@ -2035,6 +2221,8 @@ export interface DriverDeps {
 	 *  the latched value, not a live config read (a mid-session flip is
 	 *  restart-applies). */
 	leanAgent?: boolean;
+	/** Live check whether the lean resolver can stage an agent right now. */
+	canFoldLean?: () => boolean;
 	/** Live pi-side tool visibility (see StreamSimpleDeps). */
 	hasActiveTool?: (name: string) => boolean;
 	/** Live bridged-catalog membership (mode + active set + session hides).
@@ -2051,6 +2239,11 @@ export interface DriverDeps {
 	};
 	/** Daily file log sink for pre-dispatch errors (see StreamSimpleDeps). */
 	log?: (event: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
+	/** Isolated nested completion (issue #92): force ephemeral (no store
+	 *  reads/writes, no continuation, no preemption), always ship the caller's
+	 *  system prompt, suppress the prompt appendix and notes, and treat the
+	 *  engine as tool-less. */
+	isolated?: boolean;
 }
 
 /** Map one DriverActivity onto the open pi stream. Returns "parked" when the
@@ -2116,29 +2309,6 @@ function callIdArg(args: Record<string, unknown>): string | undefined {
 	return typeof v === "string" && v.length > 0 ? v : undefined;
 }
 
-/** File-path argument of an ACP tool call (observed: `file_path` on edits,
- *  `AbsolutePath` on view_file). Returns undefined when no path-like arg
- *  exists. */
-function acpFileArg(args: Record<string, unknown>): string | undefined {
-	for (const [k, v] of Object.entries(args)) {
-		if (typeof v === "string" && v.trim() && /file|path/i.test(k)) return v;
-	}
-	return undefined;
-}
-
-/** Search-target argument of an ACP search call (observed: grep_search's
- *  `pattern`, search-family `query`). Returns undefined for other calls. */
-function acpQueryArg(args: Record<string, unknown>): string | undefined {
-	for (const [k, v] of Object.entries(args)) {
-		if (typeof v === "string" && v.trim() && /query|pattern/i.test(k)) return v;
-	}
-	return undefined;
-}
-
-function acpCommandArg(args: Record<string, unknown>): string | undefined {
-	return ["CommandLine", "command_line", "command"].map((k) => args[k]).find((v): v is string => typeof v === "string" && v.length > 0);
-}
-
 export function consumeActivity(
 	stream: AssistantMessageEventStream,
 	blocks: BlockState,
@@ -2172,7 +2342,17 @@ export function consumeActivity(
 			// model-facing result is produced. Persist a card only on completion.
 			if (feats.engine === "acp" && feats.onNativeEvent) {
 				try {
-					const inline = feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "started", callId: callIdArg(activity.args) });
+					const meta = acpDisplayMeta(activity.name, activity.args, cwd);
+					const inline = feats.onNativeEvent({
+						name: activity.name,
+						mcpServer: activity.mcpServer,
+						status: "started",
+						toolCallId: activity.toolCallId,
+						callId: callIdArg(activity.args),
+						path: meta.path,
+						query: meta.query,
+						command: meta.command,
+					});
 					if (typeof inline === "string" && inline) appendThinking(stream, blocks, inline);
 				} catch { /* UI failure must not fail the generation. */ }
 			}
@@ -2188,8 +2368,7 @@ export function consumeActivity(
 			//      output the stream-json engine produces, one readFileSync.
 			if (feats.engine === "acp") {
 				const d = activity.diff;
-				const editFile = ACP_EDIT_TOOLS.has(activity.name) ? acpFileArg(activity.args) : undefined;
-				const file = d?.path ?? (editFile ? (path.isAbsolute(editFile) ? editFile : path.resolve(cwd, editFile)) : undefined);
+				const { file, path: displayPath, query, command } = acpDisplayMeta(activity.name, activity.args, cwd, d?.path);
 				let diffText = d ? formatInlineDiff(d.oldText ?? "", d.newText) : undefined;
 				if (!d && file) {
 					let disk = "";
@@ -2200,20 +2379,11 @@ export function consumeActivity(
 					}
 					diffText = diffCtx.diffEdit(file, disk).text;
 				}
-				const command = acpCommandArg(activity.args);
-				// Read/search calls carry no diff; capture their target so the
-				// entry keeps the path/query and the compaction fileOps (#32)
-				// can list what agy read. Allowlist beats arg shape: a rename
-				// degrades to no capture, while shape-matching would list
-				// directories and command working dirs as read files.
-				const query = !d && !editFile && !command ? acpQueryArg(activity.args) : undefined;
-				const readArg = !d && !editFile && !command && !query && ACP_READ_TOOLS.has(activity.name) ? acpFileArg(activity.args) : undefined;
-				const readPath = readArg ? (path.isAbsolute(readArg) ? readArg : path.resolve(cwd, readArg)) : undefined;
 				let inline: unknown = undefined;
 				let displayed = false;
 				try {
 					if (feats.onNativeEvent) {
-						inline = feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "completed", path: file ?? readPath, query, command, output: activity.output, exitCode: activity.exitCode, diff: diffText, callId: callIdArg(activity.args), durationMs: activity.durationSeconds === undefined ? undefined : Math.round(activity.durationSeconds * 1000) });
+						inline = feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "completed", toolCallId: activity.toolCallId, path: displayPath, query, command, output: activity.output, exitCode: activity.exitCode, diff: diffText, callId: callIdArg(activity.args), durationMs: activity.durationSeconds === undefined ? undefined : Math.round(activity.durationSeconds * 1000) });
 						displayed = true;
 					}
 				} catch { /* A stale renderer must never fail the model turn. */ }
@@ -2282,7 +2452,8 @@ export function consumeActivity(
 			if (feats.engine === "acp" && feats.onNativeEvent) {
 				try {
 					const args = activity.args ?? {};
-					const inline = feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "failed", command: acpCommandArg(args), output: activity.message, exitCode: activity.exitCode, callId: callIdArg(args), durationMs: activity.durationSeconds === undefined ? undefined : Math.round(activity.durationSeconds * 1000) });
+					const meta = acpDisplayMeta(activity.name, args, cwd);
+					const inline = feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "failed", toolCallId: activity.toolCallId, path: meta.path, query: meta.query, command: meta.command, output: activity.message, exitCode: activity.exitCode, callId: callIdArg(args), durationMs: activity.durationSeconds === undefined ? undefined : Math.round(activity.durationSeconds * 1000) });
 					if (typeof inline === "string" && inline) appendThinking(stream, blocks, inline);
 					return "continue";
 				} catch { /* Fall back to a thinking label. */ }
@@ -2324,8 +2495,21 @@ async function runTurnDriver(
 	// conversation: never reuse or mutate the live session's SessionStore
 	// binding, never claim dead/stranded tool results, and never arm
 	// background watchers for throwaway turns.
-	const ephemeral = isEphemeralCall(context, options);
-	if (options?.cacheRetention === "none" && !options.signal?.aborted) {
+	// Explicit ephemeral flags (compaction, branch summaries, cache warming,
+	// `/btw` side turns, isolated nested calls) never consume a parent park
+	// (#33). Under OMP, a legacy no-sessionId toolResult continuation without
+	// tools/getToolContext would otherwise trip the implicit isOmpOneshotCall
+	// heuristic; let a matching pending toolResult win over that heuristic.
+	const explicitEphemeral = deps.isolated === true || isExplicitEphemeralCall(options);
+	const matchingPendingContinuation =
+		!explicitEphemeral &&
+		!deps.sideReads &&
+		!options?.sessionId &&
+		Boolean(deps.driver.activeHandle) &&
+		deps.roundTrips.pendingIds.length > 0 &&
+		collectToolResults(context.messages, deps.roundTrips.pendingIds).length > 0;
+	const ephemeral = explicitEphemeral || (!matchingPendingContinuation && isOmpOneshotCall(context, options));
+	if (!deps.isolated && options?.cacheRetention === "none" && !options.signal?.aborted) {
 		await preemptParkedTurnForEphemeral(deps.driver, deps.roundTrips, { log: deps.log });
 	}
 	// A sync fallback that cannot resume the recorded conversation clears this
@@ -2533,7 +2717,9 @@ async function runTurnDriver(
 		}
 		return `\n\n${ompStagedImageNote(staged.paths) ?? buildImageNote(staged.paths)}`;
 	};
-	const canReadFiles = ompCanReadStagedFiles(deps.engine, config.bridgeTools !== "none", toolsDisabled ? "none" : options?.toolChoice, deps.catalogHasTool);
+	// An oversized ACP frame offloads images to disk and points the model at
+	// them; with no bridged tools nobody can read a staged path (issue #56).
+	const canReadFiles = deps.isolated !== true && ompCanReadStagedFiles(deps.engine, config.bridgeTools !== "none", toolsDisabled ? "none" : options?.toolChoice, deps.catalogHasTool);
 	// ACP carries summary pages as inline images; stream-json only as staged files.
 	const summaryPagesReadable = deps.engine === "acp" || canReadFiles;
 
@@ -2596,11 +2782,36 @@ async function runTurnDriver(
 	// time because the spawned process only saw the flag at spawn.
 	const lean = deps.leanAgent === true;
 	const suppressToolNotes = lean || deps.sideReads === true;
+	// Issue #93: when the codemode routing policy carries argument-aware
+	// exemptions, the prompt must state them (the base tool-priority note tells
+	// the model to never use native invoke_subagent when pi has a delegation
+	// tool). Scope mirrors the policy itself: ACP + codemode bridgeTools + deny
+	// + lean off.
+	// The policy gates on pi's ACTIVE tools (activeCodemodePolicy(pi.getActiveTools())),
+	// not on bridged-catalog membership: under bridgeTools "codemode" the
+	// catalog excludes core builtins like `read`, so catalogHasTool("read")
+	// is false while the base read_file deny is active. codemode itself is
+	// gated on the live catalog probe (codemodeBridged).
+	const codemodeAllowNote =
+		deps.engine === "acp" && config.bridgeTools === "codemode" && config.codemodeNativeTools === "deny" && !suppressToolNotes
+			? codemodeAllowanceNote(config.codemodeNativeRules, (name) => {
+					if (name === "codemode") return codemodeBridged;
+					try {
+						return deps.hasActiveTool?.(name) ?? true;
+					} catch {
+						return true;
+					}
+				})
+			: undefined;
 	// User prompt appendix (issue #59): rides the system prompt block after
 	// the bridge notes; lean skips it (the lean body is the protocol). Read
 	// per dispatch: an edit applies on the next shipped block, gated by the
 	// systemPrompt hash like any other prompt change.
-	const userAppend = lean ? { text: "", truncated: false } : readPromptAppendix();
+	// Isolated nested completions (issue #92) always ship the caller's system
+	// prompt (they have no bound conversation to inherit it from) and never
+	// read the pi prompt appendix.
+	const includeSystemPrompt = deps.isolated === true || Boolean(config.systemPrompt);
+	const userAppend = lean || deps.isolated ? { text: "", truncated: false } : readPromptAppendix();
 	if (userAppend.truncated && !promptAppendCapWarned) {
 		promptAppendCapWarned = true;
 		deps.log?.("prompt-append-capped", { cap: PROMPT_APPEND_CAP }, "warn");
@@ -2628,17 +2839,96 @@ async function runTurnDriver(
 	// #45). Set by the sync gate or the digest gate below; read by the settle
 	// and park writes, which claim hash+count only on delivery proof.
 	let sysPlan: SysPromptPlan | undefined;
+	let deliveredSysPrompt: string | undefined;
+	let leanSystemPrompt: string | undefined;
+	let foldedSysPromptToPin: string | undefined;
+	let foldedSysPromptState: boolean | undefined;
+	// Isolated nested completions run on a sealed tool-less driver that strips
+	// leanSystemPrompt; never fold there or when the lean resolver would skip.
+	const leanFoldEnabled =
+		lean &&
+		!deps.isolated &&
+		engine === "acp" &&
+		includeSystemPrompt &&
+		config.acp.leanSystemPrompt &&
+		(deps.canFoldLean?.() ?? true);
+	const resolveFoldedSys = (
+		ship: SysPromptPlan["ship"],
+		composed: string | undefined,
+		rawSys: string | undefined,
+		targetConvId: string | undefined,
+		priorFolded: boolean | undefined,
+	): { inline: string | undefined; delta: boolean; folded: string | undefined; pin: string | undefined; foldedState: boolean | undefined } => {
+		if (!leanFoldEnabled) {
+			if (ship === "fresh" || ship === "update") {
+				return { inline: rawSys, delta: false, folded: undefined, pin: undefined, foldedState: false };
+			}
+			// A folded conversation lost folding mid-session (canFoldLean turned
+			// false or leanSystemPrompt flipped off): ship inline once so the
+			// instructions are not silently dropped on the next respawn.
+			if (priorFolded && rawSys) {
+				return { inline: rawSys, delta: false, folded: undefined, pin: undefined, foldedState: false };
+			}
+			return { inline: undefined, delta: false, folded: undefined, pin: undefined, foldedState: priorFolded };
+		}
+		const pinned = targetConvId ? foldedSysPromptByConversation.get(targetConvId) : undefined;
+		const scrubComposed = (): string | undefined => {
+			if (!composed) return undefined;
+			const scrub = carrierScrubInfo(composed);
+			if (scrub.text.trim().length === 0) return undefined;
+			deps.log?.("sysprompt-scrub", { opening: scrub.opening, docsLine: scrub.docsLine }, "info");
+			return scrub.text;
+		};
+		if (ship === "fresh") {
+			const scrubbed = scrubComposed();
+			if (scrubbed) return { inline: undefined, delta: false, folded: scrubbed, pin: scrubbed, foldedState: true };
+			return { inline: rawSys, delta: false, folded: undefined, pin: undefined, foldedState: false };
+		}
+		if (ship === "update") {
+			const prev = targetConvId ? deliveredSysPromptByConversation.get(targetConvId) : undefined;
+			const tail = sysPromptSuffixDelta(prev, composed ?? "");
+			if (tail !== undefined) {
+				// Additive append: keep the pinned native carrier to preserve the
+				// server prefix cache and avoid recycling agy acp.
+				const keepFolded = pinned ?? scrubComposed();
+				return { inline: tail, delta: true, folded: keepFolded, pin: keepFolded, foldedState: keepFolded ? true : false };
+			}
+			// Non-additive edit (including reverting a delta back to BASE):
+			// replace the native carrier AND ship the full update block inline
+			// so prior inline deltas or rules are explicitly superseded.
+			const scrubbed = scrubComposed();
+			return {
+				inline: rawSys,
+				delta: false,
+				folded: scrubbed,
+				pin: scrubbed,
+				foldedState: scrubbed ? true : false,
+			};
+		}
+		// Continuation: re-send and re-pin the folded prompt so respawns and
+		// restarts/LRU evictions do not recycle on every changing prompt.
+		const nextFolded = pinned ?? (composed ? carrierScrubInfo(composed).text || undefined : undefined);
+		return {
+			inline: undefined,
+			delta: false,
+			folded: nextFolded,
+			pin: nextFolded,
+			foldedState: nextFolded ? true : priorFolded,
+		};
+	};
 	// Record fields for the settle/park writes: plan claims on delivery proof,
 	// otherwise preserve whatever the record holds (store.set replaces the
 	// whole record - dropping the fields would silently reset the baseline
 	// and the update count on turns that never read them, e.g. continuations).
-	const sysRecordFields = (delivered: boolean, targetConv?: string): Pick<AgySession, "systemPromptHash" | "systemPromptUpdates"> => {
+	const sysRecordFields = (delivered: boolean, targetConv?: string): Pick<AgySession, "systemPromptHash" | "systemPromptUpdates" | "systemPromptFolded"> => {
 		const inherit = targetConv === undefined || targetConv === existing?.conversationId;
 		const hash = delivered && sysPlan?.claimHash !== undefined ? sysPlan.claimHash : inherit ? existing?.systemPromptHash : undefined;
 		const updates = delivered && sysPlan?.claimUpdates !== undefined ? sysPlan.claimUpdates : inherit ? existing?.systemPromptUpdates : undefined;
+		const folded = delivered && foldedSysPromptState !== undefined ? foldedSysPromptState : inherit ? existing?.systemPromptFolded : undefined;
 		return {
 			...(hash !== undefined ? { systemPromptHash: hash } : {}),
 			...(updates !== undefined ? { systemPromptUpdates: updates } : {}),
+			...(folded !== undefined ? { systemPromptFolded: folded } : {}),
 		};
 	};
 	// Name of the carrier agent staged for THIS turn's fresh conversation, if
@@ -2809,17 +3099,19 @@ async function runTurnDriver(
 		const systemPromptText = (): string | undefined =>
 			(contextSys ??= { text: contextSystemPrompt(context, { skillsTool: deps.skillsToolOffered?.() === true }) }).text;
 		const promptTexts = new Map<string | undefined, string>();
-		const promptText = (sys: string | undefined, sysPromptUpdate = false): string => {
-			const cacheKey = sys === undefined ? undefined : `${sysPromptUpdate ? "u:" : "f:"}${sys}`;
+		const promptText = (sys: string | undefined, sysPromptUpdate = false, sysPromptDelta = false): string => {
+			const cacheKey = sys === undefined ? undefined : `${sysPromptDelta ? "d:" : sysPromptUpdate ? "u:" : "f:"}${sys}`;
 			let text = promptTexts.get(cacheKey);
 			if (text === undefined) {
 				text = buildFullPrompt(sys, "", deliveredPrompt, {
 					codemodeOnly: codemodeNote,
 					codemodeMixed: codemodeMixedNote,
 					acpNote,
+					codemodeAllow: codemodeAllowNote,
 					lean: suppressToolNotes,
 					sendEmptySystemPrompt: sys === "",
 					sysPromptUpdate,
+					sysPromptDelta,
 					userAppend: userAppend.text,
 					elicitation: engine === "acp" && config.acp.elicitation,
 				});
@@ -2834,7 +3126,7 @@ async function runTurnDriver(
 		// longer fits the budget.
 		const runImages = [...images, ...late.flatMap((l) => l.images ?? [])];
 		const freshPromptFor = (imgs: Array<{ data: string; mimeType: string }>): { sys: string | undefined; prompt: string } => {
-			const sys = config.systemPrompt ? systemPromptText() : undefined;
+			const sys = includeSystemPrompt ? systemPromptText() : undefined;
 			return { sys, prompt: promptText(sys) + stageImageNote(imgs) };
 		};
 		const freshDigestCtx: FreshDigestContext = {
@@ -2860,7 +3152,8 @@ async function runTurnDriver(
 		// steer into its prompt even with strands, so it owns a window too:
 		// the sweep that would normally claim the steer stays off.
 		if ((!resume && !compactionResume && late.length === 0) || steerLedFresh) {
-			steerCursors.set(key, { dispatchedAt: messageCount, deliveredThrough: 0 });
+			// Ephemeral passes key a synthetic id; a cursor for it would leak.
+			if (!ephemeral) steerCursors.set(key, { dispatchedAt: messageCount, deliveredThrough: 0 });
 		}
 		const handoffRuntime = deps.handoffRuntime;
 		if (!ephemeral && !isContinuation) handoffRuntime?.noCleanStall?.delete(key);
@@ -2906,11 +3199,12 @@ async function runTurnDriver(
 			}
 			// Sync dispatches are plain except a clean-stall resume retry, which
 			// defers a pending prompt update to the next plain turn.
-			const syncSys = config.systemPrompt ? systemPromptText() : undefined;
+			const syncSys = includeSystemPrompt ? systemPromptText() : undefined;
+			const syncComposed = sysWithAppend(syncSys);
 			sysPlan = planSystemPrompt({
-				enabled: Boolean(config.systemPrompt),
+				enabled: includeSystemPrompt,
 				engineIsAcp: true,
-				current: sysWithAppend(syncSys),
+				current: syncComposed,
 				bound: !turn.freshConversation,
 				storedHash: existing?.systemPromptHash,
 				storedUpdates: existing?.systemPromptUpdates,
@@ -2920,9 +3214,23 @@ async function runTurnDriver(
 				sysCapWarned.add(key);
 				deps.log?.("sysprompt-update-capped", { key, updates: existing?.systemPromptUpdates }, "warn");
 			}
-			const sys = sysPlan.ship === "fresh" || sysPlan.ship === "update" ? syncSys : undefined;
+			if (sysPlan.ship === "fresh" || sysPlan.ship === "update") {
+				deliveredSysPrompt = syncComposed;
+			}
+			const resolved = resolveFoldedSys(
+				sysPlan.ship,
+				syncComposed,
+				syncSys,
+				turn.boundConversationId ?? undefined,
+				turn.freshConversation ? undefined : existing?.systemPromptFolded,
+			);
+			const sys = resolved.inline;
+			const syncDelta = resolved.delta;
+			leanSystemPrompt = resolved.folded;
+			foldedSysPromptToPin = resolved.pin;
+			foldedSysPromptState = resolved.foldedState;
 			const syncImages = runImages;
-			const syncPrompt = promptText(sys, sysPlan.ship === "update") + stageImageNote(syncImages);
+			const syncPrompt = promptText(sys, sysPlan.ship === "update" && !syncDelta, syncDelta) + stageImageNote(syncImages);
 			// A budget refusal may replace owed history, never the user's prompt.
 			// loadFailed re-plans the history, so check the live plan in both paths.
 			const canFallBack = (err: unknown): err is OutboundFrameBudgetError =>
@@ -2954,6 +3262,7 @@ async function runTurnDriver(
 					timeoutMin: config.turnTimeoutMin,
 					inactivityMin: config.inactivityTimeoutMin,
 					conversationId: turn.boundConversationId,
+					leanSystemPrompt,
 					prompt: input.prompt,
 					images: input.images,
 					agent: config.agent,
@@ -2977,14 +3286,18 @@ async function runTurnDriver(
 						// the new conversation (inflated update count, or a capped
 						// plan pinning the new conversation to the old hash).
 						sysPlan = planSystemPrompt({
-							enabled: Boolean(config.systemPrompt),
+							enabled: includeSystemPrompt,
 							engineIsAcp: true,
-							current: sysWithAppend(syncSys),
+							current: syncComposed,
 							bound: false,
 							storedHash: undefined,
 							storedUpdates: undefined,
 							plain: true,
 						});
+						deliveredSysPrompt = syncComposed;
+						leanSystemPrompt = undefined;
+						foldedSysPromptToPin = undefined;
+						foldedSysPromptState = false;
 						const freshPrompt = freshPromptFor(syncImages).prompt;
 						try {
 							const fresh = turn.loadFailed({ prompt: freshPrompt, images: syncImages });
@@ -3036,6 +3349,10 @@ async function runTurnDriver(
 				// overflow from this turn's own images latches too), so it would
 				// only rediscover the overflow.
 				syncTurn = undefined;
+				deliveredSysPrompt = undefined;
+				leanSystemPrompt = undefined;
+				foldedSysPromptToPin = undefined;
+				foldedSysPromptState = undefined;
 				turn.markDigestFallback();
 				latchedSync = turn.snapshot;
 				if (turn.freshConversation) {
@@ -3059,12 +3376,13 @@ async function runTurnDriver(
 		// message budget with it.
 		// undefined = no system prompt; "" = OMP prompt reduced to nothing, which
 		// still ships the tool-priority note (pi never produces "").
-		const rawSysPrompt = config.systemPrompt ? systemPromptText() : undefined;
+		const rawSysPrompt = includeSystemPrompt ? systemPromptText() : undefined;
+		const rawComposed = sysWithAppend(rawSysPrompt);
 		if (!syncTurn) {
 			sysPlan = planSystemPrompt({
-				enabled: Boolean(config.systemPrompt),
+				enabled: includeSystemPrompt,
 				engineIsAcp: deps.engine === "acp",
-				current: sysWithAppend(rawSysPrompt),
+				current: rawComposed,
 				bound: Boolean(existing?.conversationId),
 				storedHash: existing?.systemPromptHash,
 				storedUpdates: existing?.systemPromptUpdates,
@@ -3077,8 +3395,26 @@ async function runTurnDriver(
 				deps.log?.("sysprompt-update-capped", { key, updates: existing?.systemPromptUpdates }, "warn");
 			}
 		}
-		const shipSys = sysPlan !== undefined && (sysPlan.ship === "fresh" || sysPlan.ship === "update");
-		let sysPrompt = shipSys ? rawSysPrompt : undefined;
+		const digestTargetConvId = redeliveryConversation ?? existing?.conversationId ?? undefined;
+		let sysPrompt: string | undefined;
+		let digestDelta = false;
+		if (!syncTurn && sysPlan !== undefined) {
+			if (sysPlan.ship === "fresh" || sysPlan.ship === "update") {
+				deliveredSysPrompt = rawComposed;
+			}
+			const resolved = resolveFoldedSys(
+				sysPlan.ship,
+				rawComposed,
+				rawSysPrompt,
+				digestTargetConvId,
+				existing?.systemPromptFolded,
+			);
+			sysPrompt = resolved.inline;
+			digestDelta = resolved.delta;
+			leanSystemPrompt = resolved.folded;
+			foldedSysPromptToPin = resolved.pin;
+			foldedSysPromptState = resolved.foldedState;
+		}
 		let agent = config.agent;
 		// Late delivery keeps the context-free framing only when agy already
 		// holds the conversation; a fresh conversation gets the full composition
@@ -3094,13 +3430,15 @@ async function runTurnDriver(
 								codemodeOnly: codemodeNote,
 								codemodeMixed: codemodeMixedNote,
 								acpNote,
+								codemodeAllow: codemodeAllowNote,
 								lean: suppressToolNotes,
 								sendEmptySystemPrompt: sysPrompt === "",
-								sysPromptUpdate: sysPlan?.ship === "update",
+								sysPromptUpdate: sysPlan?.ship === "update" && !digestDelta,
+								sysPromptDelta: digestDelta,
 								userAppend: userAppend.text,
 								elicitation: engine === "acp" && config.acp.elicitation,
 							})
-						: promptText(sysPrompt, sysPlan?.ship === "update")) +
+						: promptText(sysPrompt, sysPlan?.ship === "update" && !digestDelta, digestDelta)) +
 					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : "");
 		// G10: fresh conversations ship the block; on ACP a bound conversation
 		// whose prompt changed mid-session ships one update block (issue #45).
@@ -3234,7 +3572,8 @@ async function runTurnDriver(
 					timeoutMin: config.turnTimeoutMin,
 					inactivityMin: config.inactivityTimeoutMin,
 					...(deps.sideReads ? { readOnlySide: true } : {}),
-					conversationId: redeliveryConversation ?? existing?.conversationId ?? null,
+					conversationId: requestConversation,
+					leanSystemPrompt,
 					prompt: shipment!.prompt,
 					images: shipment!.images,
 					agent,
@@ -3286,6 +3625,7 @@ async function runTurnDriver(
 
 	const drainTurn = async (h: TurnHandle): Promise<"parked" | undefined> => {
 		deps.roundTrips.trackDispatchFor(h);
+		const stopSteerWatch = !ephemeral ? watchOmpLiveSteering(deps.driver, h.id, options, deps.log) : () => {};
 		let parked = false;
 		try {
 			for (;;) {
@@ -3310,6 +3650,7 @@ async function runTurnDriver(
 				}
 			}
 		} finally {
+			stopSteerWatch();
 			if (!parked) deps.roundTrips.untrackDispatchFor(h);
 		}
 	};
@@ -3333,7 +3674,11 @@ async function runTurnDriver(
 					// as history, so the latch has no second consumer.
 					syncTurn.adoptBinding(parkedConv);
 					const rec = syncTurn.record();
-					if (rec.conversationId) store.set(key, { ...rec, conversationId: rec.conversationId, ...sysRecordFields(true) });
+					if (rec.conversationId) {
+						store.set(key, { ...rec, conversationId: rec.conversationId, ...sysRecordFields(true) });
+						rememberDeliveredSysPrompt(rec.conversationId, deliveredSysPrompt);
+						rememberFoldedSysPrompt(rec.conversationId, foldedSysPromptToPin, foldedSysPromptState);
+					}
 					if (syncTurn.freshConversation) deps.pendingCompactionHandoff?.delete(key);
 				} else if (!existing) {
 					store.set(key, {
@@ -3347,12 +3692,16 @@ async function runTurnDriver(
 						// the message-budget latch yet.
 						...(latchedSync ? { sync: latchedSync } : {}),
 					});
+					rememberDeliveredSysPrompt(parkedConv, deliveredSysPrompt);
+					rememberFoldedSysPrompt(parkedConv, foldedSysPromptToPin, foldedSysPromptState);
 					compactionDelivery.settleHandoff();
 					if (stagedAgentName) stagedAgentByConversation.set(parkedConv, stagedAgentName);
 				} else if (sysPlan?.ship === "update" && parkedConv === existing.conversationId) {
 					// A park proves the prompt reached the conversation: claim the
 					// update so the continuation settle never re-ships it.
 					store.set(key, { ...existing, conversationId: parkedConv, ...sysRecordFields(true, parkedConv), ...(latchedSync ? { sync: latchedSync } : {}) });
+					rememberDeliveredSysPrompt(parkedConv, deliveredSysPrompt);
+					rememberFoldedSysPrompt(parkedConv, foldedSysPromptToPin, foldedSysPromptState);
 				}
 				compactionDelivery.settleOnPark(store, existing, parkedConv);
 			}
@@ -3489,7 +3838,7 @@ async function runTurnDriver(
 	// A late/steered redelivery run owns the settle outcome when it starts; its
 	// stall must not be read as a clean stall of the original turn (issue #91).
 	let lateDispatched = false;
-	if (!ephemeral && isContinuation && outcome.status === "OK" && !outcome.aborted) {
+	if (!ephemeral && isContinuation && outcome.status === "OK" && !outcome.aborted && !outcome.steered) {
 		const more = steerLedFresh ? [] : collectStranded();
 		// Steered messages join the same late run: pi delivered them into the
 		// context while the turn was parked and the reentry pass sent nothing
@@ -3553,6 +3902,7 @@ async function runTurnDriver(
 						prompt: packedLate ? packedLate.prompt : deliveredLatePrompt + stageImageNote(moreImages),
 						images: packedLate ? (packedLate.images.length > 0 ? packedLate.images : undefined) : moreImages.length > 0 ? moreImages : undefined,
 						agent: config.agent ?? (conv ? stagedAgentByConversation.get(conv) : undefined),
+						leanSystemPrompt: leanFoldEnabled && conv ? (foldedSysPromptByConversation.get(conv) ?? leanSystemPrompt) : undefined,
 						signal: options?.signal,
 					});
 					lateDispatched = true;
@@ -3683,11 +4033,16 @@ async function runTurnDriver(
 			);
 			const record = settleSync.record();
 			if (record.conversationId && !rotationGuardArmed()) {
+				const delivered = syncLoadFellBack || (outcome.status === "OK" && !outcome.aborted);
 				store.set(key, {
 					...record,
 					conversationId: record.conversationId,
-					...sysRecordFields(syncLoadFellBack || (outcome.status === "OK" && !outcome.aborted), record.conversationId),
+					...sysRecordFields(delivered, record.conversationId),
 				});
+				if (delivered) {
+					rememberDeliveredSysPrompt(record.conversationId, deliveredSysPrompt);
+					rememberFoldedSysPrompt(record.conversationId, foldedSysPromptToPin, foldedSysPromptState);
+				}
 				// A rebuild shipped the compaction summary as history; the one-shot
 				// latch has no second consumer.
 				if (settleSync.freshConversation) deps.pendingCompactionHandoff?.delete(key);
@@ -3720,6 +4075,7 @@ async function runTurnDriver(
 			} else {
 				store.delete(key);
 				stagedAgentByConversation.delete(existing.conversationId);
+				forgetConversationSysPrompts(existing.conversationId);
 			}
 		} else if (outcome.status === "OK" && !outcome.aborted) {
 			if (rotationGuardArmed()) {
@@ -3737,6 +4093,8 @@ async function runTurnDriver(
 					// next turn and the session alternates rebuild/digest forever.
 					...(existing?.sync?.digestFallback ? { sync: existing.sync } : latchedSync ? { sync: latchedSync } : {}),
 				});
+				rememberDeliveredSysPrompt(outcome.conversationId, deliveredSysPrompt);
+				rememberFoldedSysPrompt(outcome.conversationId, foldedSysPromptToPin, foldedSysPromptState);
 				compactionDelivery.settleHandoff();
 				if (stagedAgentName) stagedAgentByConversation.set(outcome.conversationId, stagedAgentName);
 			}
@@ -3783,7 +4141,12 @@ async function runTurnDriver(
  *  fallback). */
 export function createStreamSimple(
 	deps: StreamSimpleDeps,
-): (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => AssistantMessageEventStream {
+): (
+	model: Model<Api>,
+	context: TranscriptContext,
+	options?: SimpleStreamOptions,
+	route?: { foreign?: boolean },
+) => AssistantMessageEventStream {
 	const { entries, store, roundTrips } = deps;
 	// Per-provider handoff runtime: the park-time mode latch (continuations
 	// must settle under the same contract as the parked turn) and the churn
@@ -3794,8 +4157,27 @@ export function createStreamSimple(
 		noCleanStall: new Set<string>(),
 	};
 
-	return function streamSimple(model, context, options) {
+	return function streamSimple(model, context, options, route) {
 		const stream = createAssistantMessageEventStream();
+		// Nested completion behind a parked turn (issue #92): a foreign session
+		// id (or an unclaimed call with no session id - pi always stamps the
+		// live session id on its turns) while this session holds a pending
+		// bridge park would queue behind the very turn waiting on the caller.
+		// Isolate it on its own sealed driver instead. A call that carries a
+		// toolResult for a pending park is a continuation (legacy hosts without
+		// session ids) and keeps the normal path, as does any call without a
+		// park.
+		// OMP worker-thread subagents forward their agent-loop streamSimple
+		// calls (with getToolContext and tools) to the main thread under their
+		// own sessionId; those are full agent sessions, never nested tool-less
+		// completions, and must not hit the nested-completion refusal while the
+		// main session holds a pending or escalated park.
+		const pendingIds = roundTrips?.pendingIds ?? [];
+		const isolate =
+			route?.foreign === true &&
+			!isOmpAgentLoopCall(options) &&
+			pendingIds.length > 0 &&
+			collectToolResults(context.messages, pendingIds).length === 0;
 
 		// Short-circuit pi-observational-memory background workers.
 		// Observational memory workers declare caller-scoped tools (record_observations,
@@ -3824,12 +4206,45 @@ export function createStreamSimple(
 			return stream;
 		}
 
+		// Nested completion refusal checks: a tool-less isolated run cannot
+		// honour caller-supplied tools (the answer would silently miss them),
+		// and without an isolated-driver factory there is no safe lane.
+		if (isolate) {
+			const callerTools = contextTools(context);
+			if (callerTools.length > 0) {
+				const names = callerTools.map((t) => t.name).join(", ");
+				deps.log?.("turn-error", { reason: "nested-completion-tools-unsupported", count: callerTools.length }, "warn");
+				const partial = newAssistant(model);
+				const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
+				finalize(
+					stream,
+					blocks,
+					"error",
+					`Nested Antigravity completion cannot run with tools (${names}): it runs in an isolated, tool-less context while the parent turn is parked. Call it with a user prompt and no tools.`,
+				);
+				return stream;
+			}
+			if (!deps.createIsolatedDriver) {
+				deps.log?.("turn-error", { reason: "nested-completion-unsupported" }, "warn");
+				const partial = newAssistant(model);
+				const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
+				finalize(
+					stream,
+					blocks,
+					"error",
+					"Nested Antigravity completion is unsupported here: no isolated driver is configured, so the request would deadlock behind the parent's parked turn.",
+				);
+				return stream;
+			}
+		}
+
 		// Issue #61: a live quota-reset memo fails the attempt before any agy
 		// spawn, with the identical retryable wording so pi's retry
 		// classification and provider failover are unchanged. Pending parks
 		// bypass the memo: their toolResult continuations must reach agy to
-		// resolve, or the park strands until its timeout.
-		const memoReset = (deps.roundTrips?.pendingIds.length ?? 0) === 0 ? quotaMemoRemaining(model.id) : undefined;
+		// resolve, or the park strands until its timeout. Isolated nested calls
+		// are fresh conversations with no park to resolve: they honour it.
+		const memoReset = isolate || (deps.roundTrips?.pendingIds.length ?? 0) === 0 ? quotaMemoRemaining(model.id) : undefined;
 		if (memoReset) {
 			deps.log?.("turn-error", { reason: "quota-exhausted", resetsIn: memoReset }, "error");
 			const partial = newAssistant(model);
@@ -3889,30 +4304,69 @@ export function createStreamSimple(
 			return stream;
 		}
 		if (selected && roundTrips) {
-			void runTurnDriver(stream, model, context, options, entries, store, {
-				driver: selected,
-				roundTrips,
-				sideReads: deps.sideReads,
-				replay: deps.replay,
-				nativeActive: deps.nativeActive,
-				onNativeEvent: deps.onNativeEvent,
-				onNativeBackground: deps.onNativeBackground,
-				roster: deps.roster,
-				pendingCompactionHandoff: deps.pendingCompactionHandoff,
-				handoffRuntime,
-				hasActiveTool: deps.hasActiveTool,
-				catalogHasTool: deps.catalogHasTool,
-				// Record the engine of the driver that will ACTUALLY run: if the
-				// ACP driver is absent, the config switch falls back to stream,
-				// and keying the session as @acp would store a stream
-				// conversationId under the wrong engine scope.
-				engine: selected === deps.acpDriver ? "acp" : "stream-json",
-				// Lean rides the ACP driver only: on the stream fallback the
-				// default-agent carrier surface is the contract.
-				leanAgent: selected === deps.acpDriver ? deps.leanAgent : undefined,
-				log: deps.log,
-				skillsToolOffered: deps.skillsToolOffered,
-			});
+			if (isolate) {
+				// One sealed driver per nested call: no queue share with the
+				// parent, fresh ToolRoundTrips, no parent callbacks, no store
+				// reads/writes. Closed when the turn settles.
+				let isoDriver: TurnDriver;
+				try {
+					isoDriver = deps.createIsolatedDriver!();
+				} catch (err) {
+					const msg = err instanceof Error ? err.message : String(err);
+					deps.log?.("turn-error", { reason: "isolated-driver-failed", error: msg }, "error");
+					const partial = newAssistant(model);
+					const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
+					finalize(stream, blocks, "error", `Isolated Antigravity driver failed to start: ${msg}`);
+					return stream;
+				}
+				const isoRoundTrips = new ToolRoundTrips(() => isoDriver, deps.log);
+				void runTurnDriver(stream, model, context, options, entries, store, {
+					driver: isoDriver,
+					roundTrips: isoRoundTrips,
+					engine: "acp",
+					leanAgent: true,
+					isolated: true,
+					log: deps.log,
+				})
+					.catch((err) => {
+						const msg = err instanceof Error ? err.message : String(err);
+						deps.log?.("turn-error", { reason: "isolated-run-failed", error: msg }, "error");
+						// An unexpected rejection must still settle the caller's
+						// stream; an already-ended stream ignores the extra events.
+						const partial = newAssistant(model);
+						const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
+						finalize(stream, blocks, "error", `Isolated Antigravity turn failed: ${msg}`);
+					})
+					.finally(() => {
+						void isoDriver.close("shutdown", "isolated completion").catch(() => {});
+					});
+			} else {
+				void runTurnDriver(stream, model, context, options, entries, store, {
+					driver: selected,
+					roundTrips,
+					sideReads: deps.sideReads,
+					replay: deps.replay,
+					nativeActive: deps.nativeActive,
+					onNativeEvent: deps.onNativeEvent,
+					onNativeBackground: deps.onNativeBackground,
+					roster: deps.roster,
+					pendingCompactionHandoff: deps.pendingCompactionHandoff,
+					handoffRuntime,
+					hasActiveTool: deps.hasActiveTool,
+					catalogHasTool: deps.catalogHasTool,
+					// Record the engine of the driver that will ACTUALLY run: if the
+					// ACP driver is absent, the config switch falls back to stream,
+					// and keying the session as @acp would store a stream
+					// conversationId under the wrong engine scope.
+					engine: selected === deps.acpDriver ? "acp" : "stream-json",
+					// Lean rides the ACP driver only: on the stream fallback the
+					// default-agent carrier surface is the contract.
+					leanAgent: selected === deps.acpDriver ? deps.leanAgent : undefined,
+					canFoldLean: selected === deps.acpDriver ? deps.canFoldLean : undefined,
+					log: deps.log,
+					skillsToolOffered: deps.skillsToolOffered,
+				});
+			}
 		} else {
 			// Miswired extension: no driver means no engine. Fail the turn visibly
 			// instead of silently producing an empty assistant message.

@@ -295,3 +295,43 @@ describe("/agy tasks tail", () => {
 		expect(notes).toEqual([{ message: "task #12 tail:\nlean task output\n", level: "info" }]);
 	});
 });
+
+describe("/agy model copy and picker values", () => {
+	it("/agy model usage omits retired flash/pro/gemini aliases", async () => {
+		const notes: Array<{ message: string; level: string }> = [];
+		const agy = await loadAgyCommand();
+		await agy("model", commandCtx(notes, true));
+		expect(notes).toHaveLength(1);
+		expect(notes[0]!.message).toContain("/agy model <slug>");
+		expect(notes[0]!.message).not.toContain("flash|pro|gemini");
+	});
+
+	it("/agy settings picker cycles AskAntigravity model through discovered slugs without retired aliases", async () => {
+		const notes: Array<{ message: string; level: string }> = [];
+		const agy = await loadAgyCommand();
+		const seenValues: string[] = [];
+		let step = 0;
+		const ctx = {
+			...commandCtx(notes, true),
+			mode: "tui",
+			ui: {
+				notify: (message: string, level = "info") => notes.push({ message, level }),
+				select: async (_title: string, options: Array<{ label: string; description?: string }>) => {
+					const modelOpt = options.find((o) => o.label.startsWith("AskAntigravity model"));
+					if (!modelOpt) return "Discard changes";
+					const val = modelOpt.label.replace(/^AskAntigravity model\s+/, "").trim();
+					seenValues.push(val);
+					step += 1;
+					// Cycle 4 times then close.
+					return step <= 4 ? modelOpt.label : undefined;
+				},
+			},
+		};
+		await agy("", ctx);
+		expect(seenValues.length).toBeGreaterThanOrEqual(3);
+		expect(seenValues).toContain("gemini-helium");
+		for (const retired of ["flash", "pro", "gemini"]) {
+			expect(seenValues).not.toContain(retired);
+		}
+	});
+});

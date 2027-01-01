@@ -45,6 +45,7 @@ import {
 	POLL_TOOL_NAME,
 	ToolRoundTrips,
 	WrapperReplay,
+	formatActiveNativeToolStatus,
 	createStreamSimple,
 	defaultEscalateAfterMs,
 	formatEscalatedAck,
@@ -87,6 +88,7 @@ import { buildRoutingGroup, gateHooksStaged, hookScriptSource, mergeHookGroupInt
 import { activeCodemodePolicy, routingHookScriptSource, routingMatcher, type CodemodePolicyState } from "../src/codemode-policy.ts";
 import { StreamDriver } from "../src/driver.ts";
 import { AcpDriver } from "../src/acp/driver.ts";
+import { IsolatedCompletionFactory } from "../src/isolated-completion.ts";
 import { removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes, writeOwnBridgeEntry } from "../src/acp/home.ts";
 import { cleanupManagedAcpInstall } from "../src/acp/setup.ts";
 import { agyAuthenticationMessage } from "../src/agy-install.ts";
@@ -108,7 +110,7 @@ import { showTasksBrowser } from "../src/tasks-ui.ts";
 import { agyConversationDir } from "../src/agy-paths.ts";
 import { armBackgroundWatch, rearmPlansFromEntries, type BackgroundWatchEntry, type BackgroundWatchHandle } from "../src/background-watch.ts";
 import { redactText } from "../src/redact.ts";
-import { leanAgentBody, LEAN_AGENT_NAME } from "../src/lean-agent.ts";
+import { leanAgentBody, LEAN_AGENT_NAME, leanAgentWithSystemPrompt } from "../src/lean-agent.ts";
 import { createDailyLogger, type DailyLogger } from "../src/daily-log.ts";
 import { registerAskAntigravityTool, toolModelsFromRaw } from "../src/ask-tool.ts";
 import { registerWebTools } from "../src/web-tools.ts";
@@ -465,7 +467,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// desyncing the staged agent file from the argv): one resolution per
 		// spawn supplies both the --agent name and the agent body, derived
 		// from the live bridge catalog (leanAgentBody). Off = default agent.
-		leanAgent: () => {
+		leanAgent: (systemPrompt?: string) => {
 			// Latched at factory time (see the const above): the flag and the
 			// staged file must move together per spawn.
 			if (!leanAgent) return undefined;
@@ -478,9 +480,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				}
 				return undefined;
 			}
+			const body = leanAgentBody({ tools: getBridgeTools(), codemodeDirect: loadConfig().bridgeTools === "codemode" });
+			if (systemPrompt) return leanAgentWithSystemPrompt(body, systemPrompt);
 			return {
 				name: LEAN_AGENT_NAME,
-				body: leanAgentBody({ tools: getBridgeTools(), codemodeDirect: loadConfig().bridgeTools === "codemode" }),
+				body,
 			};
 		},
 		// Resolved per turn: /agy and AGY_USAGE_ESTIMATE changes apply without
@@ -552,6 +556,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 	// The active engine is resolved from the latched load-time value.
 	const activeDriver = (): TurnDriver => (engine === "acp" ? acpDriver : streamDriver);
+	// Sealed drivers for nested completions (issue #92): one per call, closed
+	// on settle and on session_shutdown.
+	const isolatedCompletions = new IsolatedCompletionFactory({
+		bin: binary,
+		binArgs: ["acp"],
+		usageEstimate: () => loadConfig().acp.usageEstimate,
+		sessionOpTimeoutMs: () => loadConfig().acp.sessionTimeoutMs,
+		sessionRetryOnTimeout: () => loadConfig().acp.sessionRetryOnTimeout,
+		log: acpLog,
+	});
 	// The provider's stream-json slot gets the STREAM driver explicitly - never
 	// activeDriver(), or a load-time acp engine would make deps.driver and
 	// deps.acpDriver the same object and break the engine identity check.
@@ -593,7 +607,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		registerCardRenderers(pi);
 		registerCardContextFilter(pi);
 	}
-	let pendingNativeTools = 0;
+	const activeNativeTools = new Map<string, NativeDisplayEvent>();
+	let nativeToolSeq = 0;
 	const pollRuns = new PollRunFolder();
 	// Inline mode keeps poll runs to the live footer status: the polled call's
 	// result already arrives as a genuine Pi tool card.
@@ -625,38 +640,60 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// MCP calls through our own pi-bridge already have genuine Pi tool cards;
 		// only native Antigravity / other MCP events need display-only entries.
 		if (event.status === "started") {
-			pendingNativeTools++;
-			setDimStatus("agy-native", `agy ${event.name}… (${pendingNativeTools})`);
+			const key = event.toolCallId ?? `${event.name}#${++nativeToolSeq}`;
+			activeNativeTools.delete(key);
+			activeNativeTools.set(key, event);
+			setDimStatus("agy-native", formatActiveNativeToolStatus(activeNativeTools));
 			return;
 		}
-		pendingNativeTools = Math.max(0, pendingNativeTools - 1);
-		if (pendingNativeTools === 0) setDimStatus("agy-native", undefined);
+		if (event.toolCallId && activeNativeTools.has(event.toolCallId)) {
+			activeNativeTools.delete(event.toolCallId);
+		} else if (activeNativeTools.size === 1) {
+			activeNativeTools.clear();
+		} else if (activeNativeTools.size > 1) {
+			let removed = false;
+			for (const [k, ev] of activeNativeTools) {
+				if (ev.name === event.name) {
+					activeNativeTools.delete(k);
+					removed = true;
+					break;
+				}
+			}
+			if (!removed) {
+				const firstKey = activeNativeTools.keys().next().value;
+				if (firstKey !== undefined) activeNativeTools.delete(firstKey);
+			}
+		}
+		const nextStatus = formatActiveNativeToolStatus(activeNativeTools);
+		if (nextStatus === undefined) activeUi?.setStatus("agy-native", undefined);
+		else setDimStatus("agy-native", nextStatus);
 		// Bound both paths: cards persist in the session, and inline traces sit
 		// in thinking that OMP replays as text to the next model after a switch.
 		// The ACP result and diff may be megabytes; diff-render caps lines, not width.
 		// path stays whole: the compaction fileOps (#32) fold it verbatim.
-		const shellEvent = Boolean(event.command && !event.path && !event.diff);
+		const { toolCallId: _toolCallId, ...persistedBase } = event;
+		const shellEvent = Boolean(persistedBase.command && !persistedBase.path && !persistedBase.diff);
 		const persisted: NativeDisplayEvent = shellEvent
 			? (() => {
-					const parsed = parseShellOutput(event.output);
+					const parsed = parseShellOutput(persistedBase.output);
 					const tail = tailShellOutput(parsed.body);
 					return {
-						...event,
+						...persistedBase,
 						shellBody: true,
 						output: tail.text,
-						exitCode: event.exitCode ?? parsed.exitCode,
+						exitCode: persistedBase.exitCode ?? parsed.exitCode,
 						outputOmittedLines: tail.omittedLines > 0 ? tail.omittedLines : undefined,
 						outputTruncated: tail.truncated || undefined,
-						command: event.command?.slice(0, 2000),
-						query: event.query?.slice(0, 500),
+						command: persistedBase.command?.slice(0, 2000),
+						query: persistedBase.query?.slice(0, 500),
 					};
 				})()
 			: {
-					...event,
-					output: event.output?.slice(0, 4000),
-					diff: event.diff?.slice(0, 12000),
-					command: event.command?.slice(0, 500),
-					query: event.query?.slice(0, 500),
+					...persistedBase,
+					output: persistedBase.output?.slice(0, 4000),
+					diff: persistedBase.diff?.slice(0, 12000),
+					command: persistedBase.command?.slice(0, 500),
+					query: persistedBase.query?.slice(0, 500),
 				};
 		return emitNativeEventStep(pi, mode, persisted);
 	};
@@ -681,7 +718,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			{ status: outcome.status, error: outcome.error?.slice(0, 500), aborted: outcome.aborted },
 			outcome.status === "OK" || isRoutinePreemptError(outcome.error) ? "info" : "warn",
 		);
-		pendingNativeTools = 0;
+		activeNativeTools.clear();
 		activeUi?.setStatus("agy-native", undefined);
 		roundTrips.failAll(FAIL_REASON_TURN_END);
 		// Closes a poll run that no display event flushed.
@@ -799,13 +836,27 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			clearUsageStatus(event, ctx);
 			usageByMessage.clear();
 			pendingMidTurnTimestamps.clear();
-			pendingNativeTools = 0;
+			activeNativeTools.clear();
 			closePollRun();
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
 		});
+		pi.on("input", (event, ctx) => {
+			if (event.streamingBehavior !== "steer") return { action: "continue" };
+			const drv = activeDriver();
+			const targetTurnId = drv?.activeHandle?.id;
+			if (!drv || typeof drv.steerInterrupt !== "function" || !targetTurnId) {
+				return { action: "continue" };
+			}
+			const armed = drv.steerInterrupt({
+				expectedTurnId: targetTurnId,
+				hasPending: () => ctx.hasPendingMessages(),
+			});
+			if (armed) fileLog.log("steer-armed", { turnId: targetTurnId }, "info");
+			return { action: "continue" };
+		});
 		pi.on("session_shutdown", (event, ctx) => {
 			clearUsageStatus(event, ctx);
-			pendingNativeTools = 0;
+			activeNativeTools.clear();
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
 		});
 	}
@@ -1079,6 +1130,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		driver,
 		acpDriver,
 		roundTrips,
+		// Nested completions behind a parked turn (issue #92) get their own
+		// sealed, tool-less ACP driver instead of queueing behind the parent.
+		createIsolatedDriver: () => isolatedCompletions.create(),
 		replay,
 		nativeActive,
 		onNativeEvent,
@@ -1090,6 +1144,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		catalogHasTool: (name) => getBridgeTools().some((tool) => tool.name === name),
 		engine,
 		leanAgent,
+		canFoldLean: () => leanAgent && Boolean(mcpHandle) && getBridgeTools().length > 0,
 		log: fileLog.log.bind(fileLog),
 		// Same condition listTools uses to offer activate_skill.
 		skillsToolOffered: () => bridgeSkillCount > 0 && loadConfig().bridgeTools !== "none",
@@ -1106,6 +1161,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		driverLog: engine === "acp" ? acpLog : streamDriver.log,
 		gateUnavailable: () => gateUnavailable,
 		gateTools: () => (gateActive ? realm.approvalGateTools() : loadConfig().approvals.gateTools),
+		hasPendingPark: () => roundTrips.pendingIds.length > 0,
 	});
 
 	const joinRealm = (kind: SessionKind) =>
@@ -1856,6 +1912,19 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			console.error(`[antigravity-bridge] MCP tool bridge disabled: ${r.reason}`);
 		}
 	});
+	// Separate handler so early returns above never skip ACP prewarm (issue #97).
+	// Queued listSessions() boots agy's backend ahead of turn 1 while keeping
+	// turn 1 serialized behind it. Skip modes whose spawn-time hooks or lean
+	// agent body can still change after session_start.
+	pi.on("session_start", (_event, ctx) => {
+		if (engine !== "acp" || isOmpWorkerRealm()) return;
+		if (ctx.model && ctx.model.provider !== "antigravity") return;
+		const cfg = loadConfig();
+		if (cfg.readOnly || cfg.mode === "plan" || gateUnavailable) return;
+		if (cfg.acp.leanAgentOptIn) return;
+		if (cfg.bridgeTools === "codemode" && cfg.codemodeNativeTools === "deny") return;
+		void acpDriver.listSessions(ctx.cwd).catch(() => {});
+	});
 	pi.on("session_shutdown", async () => {
 		// The UI is going away; a later auth-url must fall back to stderr
 		// instead of toasting into a dead UI (where it would be lost).
@@ -1873,6 +1942,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// re-stage at the exact same path via their fixed #homeTag.
 			await streamDriver.close("recycle", "session shutdown");
 			await acpDriver.close("recycle", "session shutdown");
+			await isolatedCompletions.closeAll("session shutdown");
 			acpDriver.releaseHome();
 			roundTrips.failAll(FAIL_REASON_SHUTDOWN);
 			await h?.close();
@@ -2351,9 +2421,10 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					);
 					for (const rule of policyState.rules ?? []) {
 						const target = rule.pi ?? "always";
-						lines.push(
-							`  codemode native rule: ${rule.native} -> ${target} (${rule.denied ? "denied" : `skipped: ${rule.skipped ?? "inactive"}`})`,
-						);
+						const verdict = rule.denied
+							? `denied${rule.allow ? `, except ${rule.allow}` : ""}`
+							: `skipped: ${rule.skipped ?? "inactive"}`;
+						lines.push(`  codemode native rule: ${rule.native} -> ${target} (${verdict})`);
 					}
 				} else if (ctx.getCodemodeStagingFailed()) {
 					lines.push("  codemode native tools: policy inactive (staging failed; see the bridge log)");
@@ -2373,8 +2444,13 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 			}
 				if (engine === "stream-json" && ctx.streamIsolated) lines.push("  stream transport: agy stream-json (shared CLI authentication, isolated MCP home)");
 				if (engine === "stream-json" && !ctx.streamIsolated) lines.push("  stream transport: agy stream-json (shared CLI authentication, GLOBAL MCP registration: isolation unavailable)");
-				const retiredAuth = path.join(os.homedir(), ".gemini", "antigravity-acp");
-				if (fs.existsSync(retiredAuth)) lines.push(`  retired auth:  ${retiredAuth} is unused; remove it manually when no longer needed`);
+				// The bridge never uses ~/.gemini/antigravity-acp (its agy runs with the
+				// default app-data-dir antigravity-cli), but another ACP client may use it
+				// via --app-data-dir. Never call it unused or advise removing it (issue #77).
+				const otherAgyDir = path.join(os.homedir(), ".gemini", "antigravity-acp");
+				if (fs.existsSync(otherAgyDir)) {
+					lines.push(`  other agy dir: ${otherAgyDir} is not used by this bridge. Another ACP client may use it (--app-data-dir). Do not remove it unless you are sure that no client does.`);
+				}
 				// The config surface lives here too, so doctor is the ONE status
 				// surface (former /agy status is gone).
 				lines.push("", "settings:", ...settingsRows(ctx));
@@ -2697,7 +2773,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					const next = saveConfig({ defaultModel: val });
 					ui?.notify(`AskAntigravity default model set to ${next.defaultModel}`, "info");
 				} else {
-					ui?.notify(`AskAntigravity model: ${loadConfig().defaultModel} (fallback; callers may override per call)\nusage: /agy model flash|pro|gemini|<exact>`, "info");
+					ui?.notify(`AskAntigravity model: ${loadConfig().defaultModel} (fallback; callers may override per call)\nusage: /agy model <slug> (exact or base slug from \`agy models\`, e.g. gemini-helium)`, "info");
 				}
 				return;
 			}
@@ -2852,9 +2928,9 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "model",
 			label: "AskAntigravity model",
 			description:
-				"AskAntigravity one-shot delegation tool: model used when its caller omits the model param. Callers may override per call; this is only the fallback. flash/pro/gemini, or an exact id. Does not affect the provider model you pick in /model.",
+				"AskAntigravity one-shot delegation tool: model used when its caller omits the model param. Callers may override per call; this is only the fallback. Exact slug or base slug from `agy models` (e.g. gemini-helium). Does not affect the provider model you pick in /model.",
 			currentValue: config.defaultModel,
-			values: ["flash", "pro", "gemini", "gemini-helium"],
+			values: [...new Set(["gemini-helium", ...ctx.entries.map((entry) => entry.full)])],
 		},
 		{
 			id: "thinking",
