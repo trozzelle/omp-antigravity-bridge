@@ -2773,7 +2773,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					const next = saveConfig({ defaultModel: val });
 					ui?.notify(`AskAntigravity default model set to ${next.defaultModel}`, "info");
 				} else {
-					ui?.notify(`AskAntigravity model: ${loadConfig().defaultModel} (fallback; callers may override per call)\nusage: /agy model flash|pro|gemini|<exact>`, "info");
+					ui?.notify(`AskAntigravity model: ${loadConfig().defaultModel} (fallback; callers may override per call)\nusage: /agy model <slug> (exact or base slug from \`agy models\`, e.g. gemini-helium)`, "info");
 				}
 				return;
 			}
@@ -2928,9 +2928,9 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "model",
 			label: "AskAntigravity model",
 			description:
-				"AskAntigravity one-shot delegation tool: model used when its caller omits the model param. Callers may override per call; this is only the fallback. flash/pro/gemini, or an exact id. Does not affect the provider model you pick in /model.",
+				"AskAntigravity one-shot delegation tool: model used when its caller omits the model param. Callers may override per call; this is only the fallback. Exact slug or base slug from `agy models` (e.g. gemini-helium). Does not affect the provider model you pick in /model.",
 			currentValue: config.defaultModel,
-			values: ["flash", "pro", "gemini", "gemini-helium"],
+			values: [...new Set(["gemini-helium", ...ctx.entries.map((entry) => entry.full)])],
 		},
 		{
 			id: "thinking",

@@ -90,7 +90,16 @@ import {
 	type FreshDigestContext,
 	type TurnShipment,
 } from "./omp/digest-shipment.ts";
-import { isEphemeralCall, isSideTurnSession, ompHandoffBody, ompHandoffDigestCap, withOneshotSystemPrompt } from "./omp/oneshot.ts";
+import { watchOmpLiveSteering } from "./omp/live-steering.ts";
+import {
+	isExplicitEphemeralCall,
+	isOmpAgentLoopCall,
+	isOmpOneshotCall,
+	isSideTurnSession,
+	ompHandoffBody,
+	ompHandoffDigestCap,
+	withOneshotSystemPrompt,
+} from "./omp/oneshot.ts";
 import { ompSteerCarryText } from "./omp/peer-messages.ts";
 import { hostDefaultBuiltinNames, isOmpDelegationTool } from "./omp/tool-catalog.ts";
 import { ompReexecArgs } from "./omp/native-reexec.ts";
@@ -155,7 +164,16 @@ function rememberDeliveredSysPrompt(conversationId: string | undefined, prompt: 
 	lruSet(deliveredSysPromptByConversation, conversationId, prompt);
 }
 
-function rememberFoldedSysPrompt(conversationId: string | undefined, prompt: string | undefined): void {
+function rememberFoldedSysPrompt(
+	conversationId: string | undefined,
+	prompt: string | undefined,
+	foldedState?: boolean,
+): void {
+	if (!conversationId) return;
+	if (foldedState === false) {
+		foldedSysPromptByConversation.delete(conversationId);
+		return;
+	}
 	lruSet(foldedSysPromptByConversation, conversationId, prompt);
 }
 
@@ -2477,7 +2495,19 @@ async function runTurnDriver(
 	// conversation: never reuse or mutate the live session's SessionStore
 	// binding, never claim dead/stranded tool results, and never arm
 	// background watchers for throwaway turns.
-	const ephemeral = deps.isolated === true || isEphemeralCall(context, options);
+	// Explicit ephemeral flags (compaction, branch summaries, cache warming,
+	// `/btw` side turns, isolated nested calls) never consume a parent park
+	// (#33). Under OMP, a legacy no-sessionId toolResult continuation without
+	// tools/getToolContext would otherwise trip the implicit isOmpOneshotCall
+	// heuristic; let a matching pending toolResult win over that heuristic.
+	const explicitEphemeral = deps.isolated === true || isExplicitEphemeralCall(options);
+	const matchingPendingContinuation =
+		!explicitEphemeral &&
+		!deps.sideReads &&
+		Boolean(deps.driver.activeHandle) &&
+		deps.roundTrips.pendingIds.length > 0 &&
+		collectToolResults(context.messages, deps.roundTrips.pendingIds).length > 0;
+	const ephemeral = explicitEphemeral || (!matchingPendingContinuation && isOmpOneshotCall(context, options));
 	if (!deps.isolated && options?.cacheRetention === "none" && !options.signal?.aborted) {
 		await preemptParkedTurnForEphemeral(deps.driver, deps.roundTrips, { log: deps.log });
 	}
@@ -3594,6 +3624,7 @@ async function runTurnDriver(
 
 	const drainTurn = async (h: TurnHandle): Promise<"parked" | undefined> => {
 		deps.roundTrips.trackDispatchFor(h);
+		const stopSteerWatch = !ephemeral ? watchOmpLiveSteering(deps.driver, h.id, options, deps.log) : () => {};
 		let parked = false;
 		try {
 			for (;;) {
@@ -3618,6 +3649,7 @@ async function runTurnDriver(
 				}
 			}
 		} finally {
+			stopSteerWatch();
 			if (!parked) deps.roundTrips.untrackDispatchFor(h);
 		}
 	};
@@ -3644,7 +3676,7 @@ async function runTurnDriver(
 					if (rec.conversationId) {
 						store.set(key, { ...rec, conversationId: rec.conversationId, ...sysRecordFields(true) });
 						rememberDeliveredSysPrompt(rec.conversationId, deliveredSysPrompt);
-						rememberFoldedSysPrompt(rec.conversationId, foldedSysPromptToPin);
+						rememberFoldedSysPrompt(rec.conversationId, foldedSysPromptToPin, foldedSysPromptState);
 					}
 					if (syncTurn.freshConversation) deps.pendingCompactionHandoff?.delete(key);
 				} else if (!existing) {
@@ -3660,7 +3692,7 @@ async function runTurnDriver(
 						...(latchedSync ? { sync: latchedSync } : {}),
 					});
 					rememberDeliveredSysPrompt(parkedConv, deliveredSysPrompt);
-					rememberFoldedSysPrompt(parkedConv, foldedSysPromptToPin);
+					rememberFoldedSysPrompt(parkedConv, foldedSysPromptToPin, foldedSysPromptState);
 					compactionDelivery.settleHandoff();
 					if (stagedAgentName) stagedAgentByConversation.set(parkedConv, stagedAgentName);
 				} else if (sysPlan?.ship === "update" && parkedConv === existing.conversationId) {
@@ -3668,7 +3700,7 @@ async function runTurnDriver(
 					// update so the continuation settle never re-ships it.
 					store.set(key, { ...existing, conversationId: parkedConv, ...sysRecordFields(true, parkedConv), ...(latchedSync ? { sync: latchedSync } : {}) });
 					rememberDeliveredSysPrompt(parkedConv, deliveredSysPrompt);
-					rememberFoldedSysPrompt(parkedConv, foldedSysPromptToPin);
+					rememberFoldedSysPrompt(parkedConv, foldedSysPromptToPin, foldedSysPromptState);
 				}
 				compactionDelivery.settleOnPark(store, existing, parkedConv);
 			}
@@ -4008,7 +4040,7 @@ async function runTurnDriver(
 				});
 				if (delivered) {
 					rememberDeliveredSysPrompt(record.conversationId, deliveredSysPrompt);
-					rememberFoldedSysPrompt(record.conversationId, foldedSysPromptToPin);
+					rememberFoldedSysPrompt(record.conversationId, foldedSysPromptToPin, foldedSysPromptState);
 				}
 				// A rebuild shipped the compaction summary as history; the one-shot
 				// latch has no second consumer.
@@ -4061,7 +4093,7 @@ async function runTurnDriver(
 					...(existing?.sync?.digestFallback ? { sync: existing.sync } : latchedSync ? { sync: latchedSync } : {}),
 				});
 				rememberDeliveredSysPrompt(outcome.conversationId, deliveredSysPrompt);
-				rememberFoldedSysPrompt(outcome.conversationId, foldedSysPromptToPin);
+				rememberFoldedSysPrompt(outcome.conversationId, foldedSysPromptToPin, foldedSysPromptState);
 				compactionDelivery.settleHandoff();
 				if (stagedAgentName) stagedAgentByConversation.set(outcome.conversationId, stagedAgentName);
 			}
@@ -4134,9 +4166,15 @@ export function createStreamSimple(
 		// toolResult for a pending park is a continuation (legacy hosts without
 		// session ids) and keeps the normal path, as does any call without a
 		// park.
+		// OMP worker-thread subagents forward their agent-loop streamSimple
+		// calls (with getToolContext and tools) to the main thread under their
+		// own sessionId; those are full agent sessions, never nested tool-less
+		// completions, and must not hit the nested-completion refusal while the
+		// main session holds a pending or escalated park.
 		const pendingIds = roundTrips?.pendingIds ?? [];
 		const isolate =
 			route?.foreign === true &&
+			!isOmpAgentLoopCall(options) &&
 			pendingIds.length > 0 &&
 			collectToolResults(context.messages, pendingIds).length === 0;
 

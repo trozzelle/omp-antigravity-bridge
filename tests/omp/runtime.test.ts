@@ -24,6 +24,8 @@ import {
 	type BridgeStreamSimple,
 	type SessionPort,
 } from "../../src/runtime.ts";
+import type { DriverSnapshot, DriverTurnRequest, TurnDriver, TurnHandle, TurnOutcome } from "../../src/driver-types.ts";
+import { createStreamSimple, ToolRoundTrips } from "../../src/provider.ts";
 import { SessionStore } from "../../src/sessions.ts";
 
 const model: Model<Api> = {
@@ -535,5 +537,178 @@ describe("OMP worker-realm ACP prewarm guard", () => {
 			if (prevEngine === undefined) delete process.env.AGY_ENGINE;
 			else process.env.AGY_ENGINE = prevEngine;
 		}
+	});
+});
+
+describe("OMP worker subagent and legacy continuation routing with pending parks", () => {
+	function makeFakeDriver(reply: string) {
+		const runCalls: DriverTurnRequest[] = [];
+		let reentryCalls = 0;
+		let liveHandle: TurnHandle | null = null;
+		let finishLive!: () => void;
+		const driver: TurnDriver = {
+			get state() {
+				return liveHandle ? "running" : "idle";
+			},
+			get activeHandle() {
+				return liveHandle;
+			},
+			onTurnEnd: undefined,
+			async run(req) {
+				runCalls.push(req);
+				let emitted = false;
+				const outcome: TurnOutcome = {
+					status: "OK",
+					conversationId: req.conversationId ?? `conv-${runCalls.length}`,
+					response: reply,
+					finished: true,
+					aborted: false,
+				};
+				return {
+					id: `turn-${runCalls.length}`,
+					async next() {
+						if (emitted) return null;
+						emitted = true;
+						return { type: "text", delta: reply };
+					},
+					pushExternal() {},
+					outcome: Promise.resolve(outcome),
+				};
+			},
+			reentry() {
+				reentryCalls += 1;
+				return liveHandle;
+			},
+			kickIdle() {},
+			snapshot(): DriverSnapshot {
+				return {
+					state: liveHandle ? "running" : "idle",
+					stats: { spawns: 1, turns: runCalls.length, reused: 0, recycles: 0, recycleReasons: {} },
+					lifecycle: [],
+				};
+			},
+			async close() {},
+		};
+		const installLive = () => {
+			let done = false;
+			let emitted = false;
+			let wake: (() => void) | undefined;
+			const outcome = new Promise<TurnOutcome>((resolve) => {
+				finishLive = () => {
+					done = true;
+					liveHandle = null;
+					wake?.();
+					resolve({ status: "OK", conversationId: "conv-parent", response: reply, finished: true, aborted: false });
+				};
+			});
+			liveHandle = {
+				id: "live-parent",
+				async next() {
+					if (!done) await new Promise<void>((r) => { wake = r; });
+					if (!emitted) {
+						emitted = true;
+						return { type: "text", delta: reply };
+					}
+					return null;
+				},
+				pushExternal() {},
+				outcome,
+			};
+		};
+		return { driver, runCalls, getReentryCalls: () => reentryCalls, installLive, finishLive: () => finishLive() };
+	}
+
+	async function drainStream(stream: ReturnType<ReturnType<typeof createStreamSimple>>) {
+		for await (const ev of stream) {
+			if (ev.type === "done") return ev.message;
+			if (ev.type === "error") return ev.error;
+		}
+		throw new Error("stream ended without terminal event");
+	}
+
+	it("does not mistake a tool-bearing OMP worker subagent for a nested completion while parent holds a pending park", async () => {
+		__setHostForTests("omp");
+		const fake = makeFakeDriver("worker reply");
+		const roundTrips = new ToolRoundTrips(fake.driver);
+		const ac = new AbortController();
+		const park = roundTrips.onToolCall("park-1", "wait", {}, ac.signal);
+		park.catch(() => {});
+		let isolatedCreated = 0;
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-flash" }],
+			store: new SessionStore(path.join(tmp, "sessions.json")),
+			driver: fake.driver,
+			acpDriver: fake.driver,
+			engine: "acp",
+			roundTrips,
+			createIsolatedDriver: () => {
+				isolatedCreated += 1;
+				return fake.driver;
+			},
+		});
+		const workerContext = normalizeContext({
+			messages: [{ role: "user", content: "inspect the diff", timestamp: 0 }],
+			tools: [{ name: "read", description: "read", parameters: { type: "object", properties: {} } as never }],
+		});
+		const msg = await drainStream(
+			streamSimple(
+				model,
+				workerContext,
+				{ cwd: tmp, sessionId: "sid-worker-subagent", getToolContext: () => ({}) } as never,
+				{ foreign: true },
+			),
+		);
+		ac.abort();
+		expect(msg.stopReason).toBe("stop");
+		expect(isolatedCreated).toBe(0);
+		expect(fake.runCalls).toHaveLength(1);
+		expect(roundTrips.pendingIds).toEqual([]);
+	});
+
+	it("lets a legacy no-sessionId toolResult continuation re-enter under OMP while explicit ephemeral calls never consume parks", async () => {
+		__setHostForTests("omp");
+		const fake = makeFakeDriver("parent continued");
+		fake.installLive();
+		const roundTrips = new ToolRoundTrips(fake.driver);
+		const ac = new AbortController();
+		const park = roundTrips.onToolCall("park-legacy", "bash", {}, ac.signal);
+		park.catch(() => {});
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-flash" }],
+			store: new SessionStore(path.join(tmp, "sessions.json")),
+			driver: fake.driver,
+			acpDriver: fake.driver,
+			engine: "acp",
+			roundTrips,
+			createIsolatedDriver: () => fake.driver,
+		});
+		const toolResultContext = normalizeContext({
+			messages: [
+				{
+					role: "toolResult",
+					toolCallId: "park-legacy",
+					toolName: "bash",
+					content: [{ type: "text", text: "ok" }],
+					isError: false,
+					timestamp: 0,
+				},
+			],
+		});
+		// Explicit disableContinuation stays ephemeral and does NOT resolve the park
+		// (fails with no user message instead of re-entering the parked turn).
+		const warmup = await drainStream(
+			streamSimple(model, toolResultContext, { cwd: tmp, disableContinuation: true } as never),
+		);
+		expect(warmup.stopReason).toBe("error");
+		expect(roundTrips.pendingIds).toEqual(["park-legacy"]);
+		expect(fake.getReentryCalls()).toBe(0);
+
+		// Legacy no-sessionId continuation (no tools, no getToolContext, no explicit ephemeral flag) re-enters.
+		const pending = drainStream(streamSimple(model, toolResultContext, { cwd: tmp } as never, { foreign: true }));
+		setTimeout(() => fake.finishLive(), 10);
+		const continued = await pending;
+		ac.abort();
+		expect(continued.stopReason).toBe("stop");
+		expect(fake.getReentryCalls()).toBe(1);
 	});
 });

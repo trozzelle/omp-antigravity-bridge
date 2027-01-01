@@ -387,8 +387,9 @@ function targetPath(args: Record<string, unknown>): string | null {
  *  An empty result means "no recognizable type" and never matches an
  *  allowlist. */
 function subagentTypes(args: Record<string, unknown>): string[] {
-	const raw = args.Subagents ?? args.subagents;
-	if (Array.isArray(raw)) {
+	const raw = args.Subagents !== undefined ? args.Subagents : args.subagents;
+	if (raw !== undefined) {
+		if (!Array.isArray(raw)) return [];
 		const out: string[] = [];
 		for (const item of raw) {
 			if (item === null || typeof item !== "object") {
@@ -484,8 +485,9 @@ const ALLOW = ${JSON.stringify(state.allow ?? {})};
 const FILE_TOOLS = ${JSON.stringify(Object.keys(CODEMODE_NATIVE_POLICY_MAP).filter((t) => CODEMODE_NATIVE_POLICY_MAP[t] !== "shell"))};
 const PATH_KEYS = ${JSON.stringify(PATH_KEYS)};
 const subagentTypes = (args) => {
-	const raw = args.Subagents ?? args.subagents;
-	if (Array.isArray(raw)) {
+	const raw = args.Subagents !== undefined ? args.Subagents : args.subagents;
+	if (raw !== undefined) {
+		if (!Array.isArray(raw)) return [];
 		const out = [];
 		for (const item of raw) {
 			if (item === null || typeof item !== "object") { out.push(""); continue; }

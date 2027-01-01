@@ -665,3 +665,31 @@ test("approval server short-circuit: an exempted call is not policy-denied", asy
 		await handle.handle?.close();
 	}
 });
+
+test("invoke_subagent rejects present non-array Subagents even when top-level TypeName is allowed (TS + hook parity)", () => {
+	const policy = exemptState();
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-route-subagent-malformed-"));
+	const script = path.join(dir, "hook.mjs");
+	fs.writeFileSync(script, routingHookScriptSource(policy));
+	const run = (stdin: string) => spawnSync(process.execPath, [script], { input: stdin, encoding: "utf8" });
+	const cases: Array<Record<string, unknown>> = [
+		{ Subagents: "image-generator", TypeName: "image-generator" },
+		{ Subagents: null, TypeName: "image-generator" },
+		{ Subagents: { TypeName: "image-generator" }, TypeName: "image-generator" },
+		{ subagents: "image-generator", type_name: "image-generator" },
+		{ Subagents: null, subagents: [{ TypeName: "image-generator" }] },
+	];
+	try {
+		for (const args of cases) {
+			assert.ok(
+				routingDenyReason("invoke_subagent", args, { cwd: "/w" }, policy),
+				`TS must deny malformed Subagents: ${JSON.stringify(args)}`,
+			);
+			const stdin = JSON.stringify({ toolCall: { name: "invoke_subagent", args }, cwd: "/w" });
+			const out = JSON.parse(run(stdin).stdout) as { decision?: string };
+			assert.equal(out.decision, "deny", `hook must deny malformed Subagents: ${JSON.stringify(args)}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});

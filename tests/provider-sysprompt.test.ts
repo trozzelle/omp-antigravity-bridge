@@ -1655,3 +1655,37 @@ test("lean fold continuation on a pre-hash bound record adopts baseline while fo
 		sysCleanup(h);
 	}
 });
+
+test("lean fold invalidates cached pin when leaving folded mode so re-enabling does not resurrect stale prompt", async () => {
+	const PROMPT_A = "Initial folded instructions A.";
+	const PROMPT_B = "Updated inline instructions B.";
+	const h = sysHarness(
+		[{ conversationId: "conv-toggle" }, { conversationId: "conv-toggle" }, { conversationId: "conv-toggle" }],
+		{ leanAgent: true, canFoldLean: () => true },
+	);
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_ACP_LEAN_AGENT_OPT_IN: "on", AGY_ACP_LEAN_SYSTEM_PROMPT: "on" }, async () => {
+			await sysRunTurn(h, "t1", PROMPT_A);
+			assert.equal(h.requests[0]!.leanSystemPrompt, PROMPT_A);
+			assert.equal((await sysRecord(h)).systemPromptFolded, true);
+		});
+
+		// Disable folding and replace A with B: ships B inline and must clear cached A.
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_ACP_LEAN_AGENT_OPT_IN: "on", AGY_ACP_LEAN_SYSTEM_PROMPT: "off" }, async () => {
+			await sysRunTurn(h, "t2", PROMPT_B);
+			assert.equal(h.requests[1]!.leanSystemPrompt, undefined);
+			assert.ok(h.requests[1]!.prompt.includes(PROMPT_B));
+			assert.equal((await sysRecord(h)).systemPromptFolded, false);
+		});
+
+		// Re-enable folding with unchanged B: must fold B, never resurrect cached A.
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_ACP_LEAN_AGENT_OPT_IN: "on", AGY_ACP_LEAN_SYSTEM_PROMPT: "on" }, async () => {
+			await sysRunTurn(h, "t3", PROMPT_B);
+			assert.equal(h.requests[2]!.leanSystemPrompt, PROMPT_B);
+			assert.equal(h.requests[2]!.leanSystemPrompt?.includes(PROMPT_A), false);
+			assert.equal((await sysRecord(h)).systemPromptFolded, true);
+		});
+	} finally {
+		sysCleanup(h);
+	}
+});
