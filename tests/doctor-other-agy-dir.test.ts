@@ -3,7 +3,7 @@
 // antigravity-cli), but another ACP client may use it via --app-data-dir, so
 // doctor must not call it "unused" nor advise removing it.
 
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -70,6 +70,8 @@ async function setupHarness(opts: { withAntigravityAcp: boolean }) {
 	for (const k of ENV_KEYS) delete process.env[k];
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	process.env.HOME = home;
+	// Bun reads HOME once at startup; pin os.homedir() to the scratch home too.
+	const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(home);
 	process.env.AGY_BIN = shim;
 	process.env.AGY_ENGINE = "acp";
 	process.env.AGY_BRIDGE_TOOLS = "none";
@@ -77,6 +79,7 @@ async function setupHarness(opts: { withAntigravityAcp: boolean }) {
 	process.env.ACP_FAKE_LOG = logPath;
 	process.chdir(workspace);
 	cleanup = () => {
+		homedirSpy.mockRestore();
 		process.chdir(prevCwd);
 		for (const [k, v] of prevEnv) {
 			if (v === undefined) delete process.env[k];

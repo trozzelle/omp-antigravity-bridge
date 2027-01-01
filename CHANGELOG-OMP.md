@@ -4,7 +4,8 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-_No unreleased changes._
+- omp: forward foreign nested-completion route metadata through OMP's oneshot wrapper so nested ephemeral calls on ACP isolate instead of preempting a parked parent turn (runtime, oneshot)
+- omp: tested with OMP 19.9.1 and agy 1.6.7; CI installs OMP 19.9.1 (packaging, docs)
 
 ## v1.24.7-omp.1 - 2026-12-29
 

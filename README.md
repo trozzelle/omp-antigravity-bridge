@@ -25,7 +25,7 @@ It uses your own Google account, so read the [terms of service](#terms-of-servic
 
   If `agy` is missing, the plugin offers to run Google's installer when you start OMP interactively. It looks for `agy` on `PATH`, or at `AGY_BIN`.
 
-Tested with OMP 19.8.16 and agy 1.6.5.
+Tested with OMP 19.9.1 and agy 1.6.7.
 
 ## Install
 
@@ -128,12 +128,13 @@ Without the gate, agy runs commands without asking, like every other tool in a y
 | `acp.nativeSteps`: show agy's own tool steps (ACP) as `inline` trace lines in the reply's thinking, or as `cards` that OMP draws below the finished reply | `inline` | `/agy steps inline\|cards` | `AGY_NATIVE_STEPS` |
 | `acp.elicitation`: advertise ACP form elicitation and answer agy's structured questions through OMP dialogs | `off` | `/agy elicitation on\|off` | `AGY_ACP_ELICITATION` |
 | `acp.leanAgentOptIn`: run ACP with a staged lean agent (bridge MCP tools plus native `read_file` for offloaded resources; requires agy 1.6.4+; set `approvals.gateTools: "all"` to gate native reads; config/env opt-in only, restart to apply) | `off` | | `AGY_ACP_LEAN_AGENT_OPT_IN` |
+| `acp.leanSystemPrompt`: fold the scrubbed system prompt into the lean agent body so it survives agy compaction; additive suffix edits ship as inline deltas without recycling (requires `acp.leanAgentOptIn`, config/env opt-in only) | `off` | | `AGY_ACP_LEAN_SYSTEM_PROMPT` |
 | `acp.digestMaxChars`: max characters for ACP context digests (`4000`–`120000`, subject to the 160,000-byte budget for prompt and context together) | `24000` | | `AGY_ACP_DIGEST_MAX_CHARS` |
 | `readOnly`: refuse every turn | `off` | `/agy readonly on\|off` | `AGY_READONLY` |
 | `skipPermissions`: auto-approve agy's own permission prompts (needed headless) | `on` | `/agy permissions on\|off` | `AGY_SKIP_PERMISSIONS` |
 | `turnTimeoutMin`: cap on one turn, in minutes; pauses while OMP tools run | `0` (no cap) in the TUI, `20` headless | `/agy timeout <1-1440\|off>` | `AGY_TURN_TIMEOUT_MIN` |
 | `inactivityTimeoutMin`: fail a turn after this many minutes of silence | `10` | `/agy inactivity <1-1440\|off>` | `AGY_INACTIVITY_TIMEOUT_MIN` |
-| `defaultModel`: the `AskAntigravity` model, as an alias or an exact id | `gemini-helium` | `/agy model flash\|pro\|gemini` | `AGY_DEFAULT_MODEL` |
+| `defaultModel`: the `AskAntigravity` model, as an exact slug or base slug from `agy models` (e.g. `gemini-helium`) | `gemini-helium` | `/agy model <slug>` | `AGY_DEFAULT_MODEL` |
 | `defaultThinking`: the `AskAntigravity` thinking level | `medium` | `/agy thinking low\|medium\|high\|xhigh` | `AGY_DEFAULT_THINKING` |
 | `approvals.gateMode`: `auto` (follow OMP's approval settings), `dedicated` (always on), `off` | `auto` | | `AGY_APPROVALS` |
 | `approvals.mode`: `inherit` (OMP's approval mode decides), `ask`, `allow`, `deny` | `inherit` | | `AGY_APPROVALS_MODE` |

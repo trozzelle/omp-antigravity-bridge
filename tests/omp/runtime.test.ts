@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAssistantMessageEventStream, normalizeContext, type Api, type Model } from "@earendil-works/pi-ai";
 import { sweepWorkspaceGateGroups } from "../../src/approval-hook.ts";
 import { bridgeMcpConfigDir, sweepStaleBridgeDirs, TOKEN_HEADER, type McpBridgeDeps } from "../../src/mcp-server.ts";
+import { createOmpOneshots } from "../../src/omp/extension.ts";
 import { __setHostForTests } from "../../src/omp/host.ts";
 import { __setThreadForTests, pidTag, sessionKindOf } from "../../src/omp/runtime.ts";
 import {
@@ -17,8 +18,11 @@ import {
 	bridgeRealm as ompRealm,
 	type BridgeAttachResult,
 	type BridgeEndpoint,
+	type BridgeRoute,
+	type BridgeStreamSimple,
 	type SessionPort,
 } from "../../src/runtime.ts";
+import { SessionStore } from "../../src/sessions.ts";
 
 const model: Model<Api> = {
 	id: "gemini-flash",
@@ -367,5 +371,45 @@ describe("sessionKindOf", () => {
 		expect(sessionKindOf({ hasUI: true })).toBe("main");
 		expect(sessionKindOf({ agent: { kind: "main" } })).toBe("main");
 		expect(sessionKindOf({ agent: { kind: "sub" } })).toBe("sub");
+	});
+});
+
+describe("createOmpOneshots", () => {
+	it("forwards foreign route metadata to the ACP fallback on ephemeral nested calls", async () => {
+		__setHostForTests("omp");
+		const routes: Array<BridgeRoute | undefined> = [];
+		const fallback: BridgeStreamSimple = (_m, _c, _o, route) => {
+			routes.push(route);
+			return createAssistantMessageEventStream();
+		};
+		const oneshots = createOmpOneshots(true, fallback, {
+			engine: "acp",
+			bin: "agy",
+			leanAgent: false,
+			attachSideReads: () => undefined,
+			tools: () => [],
+			entries: [],
+			store: new SessionStore(),
+			log: () => {},
+		});
+		expect(oneshots).toBeDefined();
+		const realm = ompRealm();
+		const session = realm.join({
+			kind: "main",
+			sessionId: () => "sid-parent",
+			streamSimple: fallback,
+			oneshot: oneshots!.streamSimple,
+			hasActiveTurn: () => true,
+			conversationId: () => "conv-parent",
+		});
+		try {
+			realm.streamSimple(model, context, { cacheRetention: "none", sessionId: "sid-foreign" });
+			realm.streamSimple(model, context, { cacheRetention: "none" });
+			realm.streamSimple(model, context, { cacheRetention: "none", sessionId: "sid-parent" });
+			expect(routes).toEqual([{ foreign: true }, { foreign: true }, { foreign: false }]);
+		} finally {
+			await oneshots!.close();
+			await session.leave();
+		}
 	});
 });
