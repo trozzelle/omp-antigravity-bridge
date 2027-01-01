@@ -291,9 +291,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// (undefined: none staged yet, or the last merge failed). The /agy doctor
 	// reads this, never an un-staged guess.
 	let stagedCodemodePolicy: CodemodePolicyState | undefined;
-	// Whether this session was the one that latched the shared realm's policy, so
-	// a second session starting or spawning never clears another session's state.
-	let realmPolicyOwned = false;
 	const desiredCodemodeState = (): CodemodePolicyState | undefined => {
 		const cfg = loadConfig();
 		if (engine !== "acp" || cfg.bridgeTools !== "codemode" || cfg.codemodeNativeTools !== "deny" || leanAgent) {
@@ -336,10 +333,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const policy = buildCodemodePolicy(stagedHome);
 		if (!policy) {
 			stagedCodemodePolicy = undefined;
-			if (realmPolicyOwned) {
-				realm.setCodemodeNativePolicy(null);
-				realmPolicyOwned = false;
-			}
+			realmSession?.setCodemodeNativePolicy(null);
 			return;
 		}
 		try {
@@ -348,15 +342,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// leave the approval server denying while no routing hook is staged.
 			stagedCodemodePolicy = policy.state;
 			codemodeStagingFailed = false;
-			realm.setCodemodeNativePolicy(policy.state);
-			realmPolicyOwned = true;
+			realmSession?.setCodemodeNativePolicy(policy.state);
 		} catch (err) {
 			stagedCodemodePolicy = undefined;
 			codemodeStagingFailed = true;
-			if (realmPolicyOwned) {
-				realm.setCodemodeNativePolicy(null);
-				realmPolicyOwned = false;
-			}
+			realmSession?.setCodemodeNativePolicy(null);
 			if (!codemodePolicyWarned) {
 				codemodePolicyWarned = true;
 				fileLog.log("codemode-policy-staging-failed", { error: String(err) }, "warn");
@@ -1356,6 +1346,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const mainSession = sessionKindOf(ctx) === "main";
 		currentSessionManager = ctx.sessionManager;
 		realmSession ??= joinRealm(mainSession ? "main" : "sub");
+		realmSession.setCodemodeNativePolicy(stagedCodemodePolicy ?? null);
 		if (ctx.hasUI) activeUi = ctx.ui;
 		// First-run engine picker: ask once, on the first interactive start,
 		// which turn engine to use. Skipped headless (ctx.mode !== "tui"),
@@ -1453,10 +1444,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// session's state on the shared realm is left alone.
 		stagedCodemodePolicy = undefined;
 		codemodeStagingFailed = false;
-		if (realmPolicyOwned) {
-			realm.setCodemodeNativePolicy(null);
-			realmPolicyOwned = false;
-		}
+		realmSession?.setCodemodeNativePolicy(null);
 		// Legacy cleanup: users who ran the old consent-gated patcher still
 		// carry pi.invokeTool in their installed pi. Inert, but tell them once
 		// and offer /agy patch-cleanup. Never auto-edits the install. Not under

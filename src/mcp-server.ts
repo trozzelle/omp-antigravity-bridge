@@ -334,7 +334,7 @@ export async function startMcpServer(
 		approvalGateTools?: () => "changes" | "all";
 		/** Codemode native-tool routing policy latched for the session (issue
 		 *  #86). Covered tools are denied before any park. */
-		codemodeNativePolicy?: () => CodemodePolicyState | null;
+		codemodeNativePolicy?: (payload?: ApprovalPayload) => CodemodePolicyState | null;
 		/** How long a settled park keeps answering polls so duplicate hook
 		 *  fires (same toolCall.id) share the decision. Default 30s. */
 		approvalTerminalTtlMs?: number;
@@ -532,7 +532,7 @@ export async function startMcpServer(
 			// Issue #86: when the codemode routing policy is active, covered native
 			// tools are denied before any park (hook order can no longer cause an
 			// approval dialog for a call the policy rejects).
-			const routingState = opts.codemodeNativePolicy?.();
+			const routingState = opts.codemodeNativePolicy?.(payload);
 			if (routingState) {
 				const routingReason = routingDenyReason(payload.toolCall.name, payload.toolCall.args, { artifactDirectoryPath: payload.artifactDirectoryPath, cwd: payload.cwd }, routingState);
 				if (routingReason) {

@@ -6,6 +6,7 @@
 // group kills then reach agy's own subprocesses, not pi's group.
 
 import { spawnSync, type ChildProcess } from "node:child_process";
+import path from "node:path";
 
 /** Take the child out of pi's process group on POSIX so it has no
  *  controlling tty. win32 stays attached: no detached-group contract there
@@ -32,17 +33,28 @@ const liveStore = globalThis as Record<symbol, unknown>;
 const liveAgy = (liveStore[LIVE_AGY_KEY] as Set<ChildProcess> | undefined) ?? new Set<ChildProcess>();
 liveStore[LIVE_AGY_KEY] = liveAgy;
 
+/** Absolute path to Windows' taskkill.exe under SystemRoot/WINDIR so exit
+ *  cleanup never resolves a workspace-planted executable from cwd. */
+export function resolveWindowsTaskkillPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	const root = (env.SystemRoot ?? env.SYSTEMROOT ?? env.WINDIR ?? env.windir)?.trim();
+	if (!root || !/^[A-Za-z]:[\\/]/.test(root)) return undefined;
+	return path.win32.join(root, "System32", "taskkill.exe");
+}
+
 const killAllLiveAgy = (liveStore[LIVE_AGY_HOOK_KEY] as (() => void) | undefined) ?? (() => {
 	for (const child of liveAgy) {
 		if (process.platform === "win32" && child.pid) {
-			try {
-				spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
-			} catch {
-				/* already gone */
+			const taskkill = resolveWindowsTaskkillPath();
+			if (taskkill) {
+				try {
+					spawnSync(taskkill, ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+					continue;
+				} catch {
+					/* fall through to child.kill */
+				}
 			}
-		} else {
-			killAgyTree(child);
 		}
+		killAgyTree(child);
 	}
 });
 liveStore[LIVE_AGY_HOOK_KEY] = killAllLiveAgy;

@@ -10,6 +10,7 @@ import { createAssistantMessageEventStream, normalizeContext, type Api, type Mod
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extensionFactory from "../../extensions/index.ts";
 import { sweepWorkspaceGateGroups } from "../../src/approval-hook.ts";
+import { activeCodemodePolicy } from "../../src/codemode-policy.ts";
 import { bridgeMcpConfigDir, sweepStaleBridgeDirs, TOKEN_HEADER, type McpBridgeDeps } from "../../src/mcp-server.ts";
 import { createOmpOneshots } from "../../src/omp/extension.ts";
 import { __setHostForTests } from "../../src/omp/host.ts";
@@ -332,6 +333,48 @@ describe("bridge listener", () => {
 			headers: { [TOKEN_HEADER]: realmToken },
 		}).then((r) => r.json());
 		expect(decision).toMatchObject({ decision: "deny", reason: expect.stringContaining("several antigravity sessions are streaming") });
+	});
+
+	it("isolates per-member codemode denial policy across prewarmed sessions and clears it on departure", async () => {
+		const calls: string[] = [];
+		const realm = ompRealm();
+		const prewarmed = fakeSession("sid-prewarm", "main");
+		const active = fakeSession("sid-other", "sub");
+		const prewarmSession = realm.join(prewarmed.port);
+		const activeSession = realm.join(active.port);
+		const { port, realmToken } = endpoint(await prewarmSession.attachBridge(surface("prewarm_probe", calls), () => {}));
+		endpoint(await activeSession.attachBridge(surface("active_probe", calls), () => {}));
+
+		// Prewarmed session latches codemode deny (with codemode active) while idle.
+		const policy = activeCodemodePolicy(["codemode", "read", "write", "edit", "bash"]);
+		expect(policy).not.toBeNull();
+		prewarmSession.setCodemodeNativePolicy(policy);
+
+		// Another session without codemode policy is streaming: its approval must NOT be policy-denied.
+		Object.assign(active.state, { active: true, conversation: "conv-other" });
+		const otherTicket = await postApproval(port, realmToken, "conv-other");
+		expect(calls).toEqual([`active_probe:approval:${otherTicket}`]);
+
+		// When the codemode session itself streams, its own covered native call IS short-circuited.
+		Object.assign(prewarmed.state, { active: true, conversation: "conv-prewarm" });
+		const ownRes = await fetch(`http://127.0.0.1:${port}/approval`, {
+			method: "POST",
+			headers: { "content-type": "application/json", [TOKEN_HEADER]: realmToken },
+			body: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "ls" } }, conversationId: "conv-prewarm" }),
+		});
+		expect(await ownRes.json()).toMatchObject({ decision: "deny" });
+		expect(calls).toHaveLength(1);
+
+		// After the codemode session leaves (reload/shutdown), a fresh session without codemode is never denied.
+		await prewarmSession.leave();
+		const reloaded = fakeSession("sid-reloaded", "main");
+		const reloadedSession = realm.join(reloaded.port);
+		endpoint(await reloadedSession.attachBridge(surface("reloaded_probe", calls), () => {}));
+		Object.assign(reloaded.state, { active: true, conversation: "conv-reloaded" });
+		const reloadedTicket = await postApproval(port, realmToken, "conv-reloaded");
+		expect(calls).toContain(`reloaded_probe:approval:${reloadedTicket}`);
+		await reloadedSession.leave();
+		await activeSession.leave();
 	});
 });
 

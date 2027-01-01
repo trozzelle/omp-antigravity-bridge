@@ -4,6 +4,7 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+- omp: resolve Windows `taskkill.exe` via an absolute trusted `SystemRoot`/`WINDIR` path in `trackAgy` exit cleanup so workspace binaries are never executed, and scope codemode native-tool denial policies per realm member so prewarmed sessions cannot deny other sessions or survive reload (spawn, runtime, approval gate) [upstreamable]
 - omp: tested with OMP 19.9.2 and agy 1.6.7; CI installs OMP 19.9.2 (packaging, docs)
 
 ## v1.24.10-omp.2 - 2027-01-01

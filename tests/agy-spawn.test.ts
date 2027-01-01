@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
+import { resolveWindowsTaskkillPath } from "../src/agy-spawn.ts";
 
 const agySpawnUrl = new URL("../src/agy-spawn.ts", import.meta.url).href;
 const mcpServerUrl = new URL("../src/mcp-server.ts", import.meta.url).href;
@@ -221,4 +222,12 @@ test.skipIf(!isPosix)("trackAgy: keeps exit listener until last tracked child cl
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("resolveWindowsTaskkillPath resolves absolute System32 taskkill.exe and rejects relative/missing roots", () => {
+	assert.equal(resolveWindowsTaskkillPath({ SystemRoot: "C:\\Windows" }), "C:\\Windows\\System32\\taskkill.exe");
+	assert.equal(resolveWindowsTaskkillPath({ WINDIR: "D:/WinNT" }), "D:\\WinNT\\System32\\taskkill.exe");
+	assert.equal(resolveWindowsTaskkillPath({ SystemRoot: ".\\Windows" }), undefined);
+	assert.equal(resolveWindowsTaskkillPath({ SystemRoot: "Windows" }), undefined);
+	assert.equal(resolveWindowsTaskkillPath({}), undefined);
 });
