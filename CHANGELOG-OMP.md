@@ -4,6 +4,12 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
+_No unreleased changes._
+
+## v1.24.10-omp.1 - 2027-01-01
+
+Upstream base: 1.24.10.
+
 - omp: forward foreign nested-completion route metadata through OMP's oneshot wrapper (and bypass `OneshotDriver` while a `stream-json` parent turn is parked) so nested ephemeral calls isolate on both engines instead of preempting or running unsealed, while keeping tool-bearing OMP worker-thread subagents (`getToolContext`) and matching legacy no-`sessionId` continuations off the nested-completion refusal/oneshot path (runtime, oneshot, provider)
 - omp: wire mid-turn ACP user steering to OMP's `options.liveSteering` channel (`src/omp/live-steering.ts`) so Enter steers cancel at safe tool boundaries without triggering on Ctrl+Enter follow-ups (acp, steering)
 - omp: skip ACP `session_start` prewarm in OMP worker-thread subagent realms and fail-closed read-only/plan/unready-gate sessions (acp, runtime)
