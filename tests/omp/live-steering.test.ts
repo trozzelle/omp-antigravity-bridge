@@ -90,6 +90,46 @@ describe("watchOmpLiveSteering", () => {
 		stop();
 	});
 
+	it("checks options.hasSteeringMessages().queued at the boundary so withdrawn steers do not cancel, and re-watches for later steers", async () => {
+		__setHostForTests("omp");
+		const { driver, calls } = fakeDriver(true);
+		let queued = false;
+		const waiters: Array<() => void> = [];
+		const liveSteering = {
+			wait(signal: AbortSignal) {
+				if (queued || signal.aborted) return Promise.resolve();
+				return new Promise<void>((resolve) => {
+					waiters.push(resolve);
+					signal.addEventListener("abort", () => resolve(), { once: true });
+				});
+			},
+		};
+		const enqueue = () => {
+			queued = true;
+			while (waiters.length > 0) waiters.shift()!();
+		};
+		const stop = watchOmpLiveSteering(driver, "turn-withdraw", {
+			liveSteering,
+			hasSteeringMessages: () => ({ queued }),
+		});
+
+		// Queue steer 1, then withdraw it before the native-tool boundary.
+		enqueue();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(calls).toHaveLength(1);
+		queued = false;
+		expect(calls[0]!.hasPending?.()).toBe(false);
+
+		// A later steer in the same turn re-arms cleanly.
+		enqueue();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(calls).toHaveLength(2);
+		expect(calls[1]!.hasPending?.()).toBe(true);
+		stop();
+	});
+
 	it("is a no-op under Pi host", async () => {
 		__setHostForTests("pi");
 		const { driver, calls } = fakeDriver(true);

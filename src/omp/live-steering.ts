@@ -30,19 +30,51 @@ export function watchOmpLiveSteering(
 	}
 	const requestSignal = (options as { signal?: AbortSignal }).signal;
 	if (requestSignal?.aborted) return () => {};
+	const hasSteeringMessages = (options as { hasSteeringMessages?: () => unknown }).hasSteeringMessages;
+	const peekQueued = (): boolean => {
+		if (typeof hasSteeringMessages !== "function") return true;
+		try {
+			const state = hasSteeringMessages();
+			if (typeof state === "boolean") return state;
+			if (typeof state === "object" && state !== null && "queued" in state) {
+				return Boolean((state as { queued?: unknown }).queued);
+			}
+			return true;
+		} catch {
+			return false;
+		}
+	};
 	const watchAc = new AbortController();
 	const onRequestAbort = (): void => watchAc.abort();
 	requestSignal?.addEventListener("abort", onRequestAbort, { once: true });
-	void Promise.resolve((liveSteering as OmpLiveSteering).wait(watchAc.signal))
-		.then(() => {
-			if (watchAc.signal.aborted || requestSignal?.aborted) return;
-			const armed = driver.steerInterrupt?.({
-				expectedTurnId: turnId,
-				hasPending: () => !watchAc.signal.aborted && !requestSignal?.aborted,
+	let watching = false;
+	const watch = (): void => {
+		if (watching || watchAc.signal.aborted || requestSignal?.aborted) return;
+		watching = true;
+		void Promise.resolve((liveSteering as OmpLiveSteering).wait(watchAc.signal))
+			.then(() => {
+				watching = false;
+				if (watchAc.signal.aborted || requestSignal?.aborted) return;
+				if (!peekQueued()) {
+					watch();
+					return;
+				}
+				const armed = driver.steerInterrupt?.({
+					expectedTurnId: turnId,
+					hasPending: () => {
+						if (watchAc.signal.aborted || requestSignal?.aborted) return false;
+						const queued = peekQueued();
+						if (!queued) watch();
+						return queued;
+					},
+				});
+				if (armed) log?.("steer-armed", { turnId, source: "omp-live-steering" }, "info");
+			})
+			.catch(() => {
+				watching = false;
 			});
-			if (armed) log?.("steer-armed", { turnId, source: "omp-live-steering" }, "info");
-		})
-		.catch(() => {});
+	};
+	watch();
 	return () => {
 		watchAc.abort();
 		requestSignal?.removeEventListener("abort", onRequestAbort);

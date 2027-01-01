@@ -2504,6 +2504,7 @@ async function runTurnDriver(
 	const matchingPendingContinuation =
 		!explicitEphemeral &&
 		!deps.sideReads &&
+		!options?.sessionId &&
 		Boolean(deps.driver.activeHandle) &&
 		deps.roundTrips.pendingIds.length > 0 &&
 		collectToolResults(context.messages, deps.roundTrips.pendingIds).length > 0;

@@ -626,13 +626,27 @@ describe("OMP worker subagent and legacy continuation routing with pending parks
 		throw new Error("stream ended without terminal event");
 	}
 
-	it("does not mistake a tool-bearing OMP worker subagent for a nested completion while parent holds a pending park", async () => {
+	it("does not mistake a tool-bearing OMP worker subagent for a nested completion while parent holds a live pending park", async () => {
 		__setHostForTests("omp");
 		const fake = makeFakeDriver("worker reply");
+		fake.installLive();
 		const roundTrips = new ToolRoundTrips(fake.driver);
 		const ac = new AbortController();
 		const park = roundTrips.onToolCall("park-1", "wait", {}, ac.signal);
 		park.catch(() => {});
+		expect(roundTrips.pendingIds).toEqual(["park-1"]);
+
+		// Model FIFO serialization: driver.run() waits until the live parent handle settles.
+		let parentReleased!: () => void;
+		const parentGate = new Promise<void>((r) => {
+			parentReleased = r;
+		});
+		const baseRun = fake.driver.run.bind(fake.driver);
+		fake.driver.run = async (req) => {
+			if (fake.driver.activeHandle) await parentGate;
+			return baseRun(req);
+		};
+
 		let isolatedCreated = 0;
 		const streamSimple = createStreamSimple({
 			entries: [{ id: "gemini-flash", full: "gemini-flash" }],
@@ -650,7 +664,7 @@ describe("OMP worker subagent and legacy continuation routing with pending parks
 			messages: [{ role: "user", content: "inspect the diff", timestamp: 0 }],
 			tools: [{ name: "read", description: "read", parameters: { type: "object", properties: {} } as never }],
 		});
-		const msg = await drainStream(
+		const workerPending = drainStream(
 			streamSimple(
 				model,
 				workerContext,
@@ -658,11 +672,21 @@ describe("OMP worker subagent and legacy continuation routing with pending parks
 				{ foreign: true },
 			),
 		);
-		ac.abort();
+		// Worker is queued behind the live parent, NOT rejected with nested-completion-tools-unsupported.
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(isolatedCreated).toBe(0);
+		expect(roundTrips.pendingIds).toEqual(["park-1"]);
+
+		// Parent yields the driver (e.g. after escalation/handoff); worker runs on the main driver.
+		fake.finishLive();
+		parentReleased();
+		const msg = await workerPending;
 		expect(msg.stopReason).toBe("stop");
 		expect(isolatedCreated).toBe(0);
 		expect(fake.runCalls).toHaveLength(1);
-		expect(roundTrips.pendingIds).toEqual([]);
+		expect(roundTrips.pendingIds).toEqual(["park-1"]);
+		ac.abort();
 	});
 
 	it("lets a legacy no-sessionId toolResult continuation re-enter under OMP while explicit ephemeral calls never consume parks", async () => {
@@ -700,6 +724,14 @@ describe("OMP worker subagent and legacy continuation routing with pending parks
 			streamSimple(model, toolResultContext, { cwd: tmp, disableContinuation: true } as never),
 		);
 		expect(warmup.stopReason).toBe("error");
+		expect(roundTrips.pendingIds).toEqual(["park-legacy"]);
+		expect(fake.getReentryCalls()).toBe(0);
+
+		// Same-sessionId OMP summary (no tools, no getToolContext, carries sessionId) stays ephemeral and never consumes the park.
+		const summary = await drainStream(
+			streamSimple(model, toolResultContext, { cwd: tmp, sessionId: "sid-parent" } as never),
+		);
+		expect(summary.stopReason).toBe("error");
 		expect(roundTrips.pendingIds).toEqual(["park-legacy"]);
 		expect(fake.getReentryCalls()).toBe(0);
 
