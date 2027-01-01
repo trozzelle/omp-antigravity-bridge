@@ -1161,6 +1161,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		driverLog: engine === "acp" ? acpLog : streamDriver.log,
 		gateUnavailable: () => gateUnavailable,
 		gateTools: () => (gateActive ? realm.approvalGateTools() : loadConfig().approvals.gateTools),
+		hasPendingPark: () => roundTrips.pendingIds.length > 0,
 	});
 
 	const joinRealm = (kind: SessionKind) =>
@@ -1916,9 +1917,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// turn 1 serialized behind it. Skip modes whose spawn-time hooks or lean
 	// agent body can still change after session_start.
 	pi.on("session_start", (_event, ctx) => {
-		if (engine !== "acp") return;
+		if (engine !== "acp" || isOmpWorkerRealm()) return;
 		if (ctx.model && ctx.model.provider !== "antigravity") return;
 		const cfg = loadConfig();
+		if (cfg.readOnly || cfg.mode === "plan" || gateUnavailable) return;
 		if (cfg.acp.leanAgentOptIn) return;
 		if (cfg.bridgeTools === "codemode" && cfg.codemodeNativeTools === "deny") return;
 		void acpDriver.listSessions(ctx.cwd).catch(() => {});

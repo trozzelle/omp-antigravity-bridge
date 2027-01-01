@@ -5,8 +5,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream, normalizeContext, type Api, type Model } from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import extensionFactory from "../../extensions/index.ts";
 import { sweepWorkspaceGateGroups } from "../../src/approval-hook.ts";
 import { bridgeMcpConfigDir, sweepStaleBridgeDirs, TOKEN_HEADER, type McpBridgeDeps } from "../../src/mcp-server.ts";
 import { createOmpOneshots } from "../../src/omp/extension.ts";
@@ -410,6 +412,128 @@ describe("createOmpOneshots", () => {
 		} finally {
 			await oneshots!.close();
 			await session.leave();
+		}
+	});
+
+	it("routes foreign nested completions on stream-json to fallback while a parent turn is parked", async () => {
+		__setHostForTests("omp");
+		const fallbackRoutes: Array<BridgeRoute | undefined> = [];
+		const fallback: BridgeStreamSimple = (_m, _c, _o, route) => {
+			fallbackRoutes.push(route);
+			return createAssistantMessageEventStream();
+		};
+		let parked = true;
+		const oneshots = createOmpOneshots(true, fallback, {
+			engine: "stream-json",
+			bin: "agy",
+			leanAgent: false,
+			attachSideReads: () => undefined,
+			tools: () => [],
+			entries: [],
+			store: new SessionStore(),
+			log: () => {},
+			hasPendingPark: () => parked,
+		});
+		expect(oneshots).toBeDefined();
+		const realm = ompRealm();
+		const session = realm.join({
+			kind: "main",
+			sessionId: () => "sid-parent",
+			streamSimple: fallback,
+			oneshot: oneshots!.streamSimple,
+			hasActiveTurn: () => parked,
+			conversationId: () => "conv-parent",
+		});
+		try {
+			realm.streamSimple(model, context, { cacheRetention: "none", sessionId: "sid-foreign" });
+			realm.streamSimple(model, context, { cacheRetention: "none" });
+			expect(fallbackRoutes).toEqual([{ foreign: true }, { foreign: true }]);
+			// Unparked foreign and same-session ephemeral calls stay on OneshotDriver, not fallback.
+			parked = false;
+			const aborted = AbortSignal.abort();
+			realm.streamSimple(model, context, { cacheRetention: "none", sessionId: "sid-foreign", signal: aborted });
+			realm.streamSimple(model, context, { cacheRetention: "none", sessionId: "sid-parent", signal: aborted });
+			expect(fallbackRoutes).toEqual([{ foreign: true }, { foreign: true }]);
+		} finally {
+			await oneshots!.close();
+			await session.leave();
+		}
+	});
+});
+
+describe("OMP worker-realm ACP prewarm guard", () => {
+	it("skips session_start ACP prewarm in OMP worker-thread subagent realms", async () => {
+		const home = path.join(tmp, "home");
+		const agentDir = path.join(tmp, "agent");
+		const ws = path.join(tmp, "ws");
+		const spawnLog = path.join(tmp, "agy-spawns.log");
+		const shim = path.join(tmp, "agy-shim");
+		fs.mkdirSync(path.join(agentDir, "antigravity-bridge"), { recursive: true });
+		fs.mkdirSync(home, { recursive: true });
+		fs.mkdirSync(ws, { recursive: true });
+		fs.writeFileSync(
+			path.join(agentDir, "antigravity-bridge", "config.json"),
+			JSON.stringify({ engine: "acp", bridgeTools: "none", approvals: { gateMode: "off" } }),
+		);
+		fs.writeFileSync(
+			shim,
+			[
+				"#!/bin/sh",
+				`echo "$@" >> "${spawnLog}"`,
+				'if [ "$1" = "--version" ]; then echo "1.6.7"; exit 0; fi',
+				"exit 1",
+				"",
+			].join("\n"),
+			{ mode: 0o755 },
+		);
+		const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(home);
+		const prevBin = process.env.AGY_BIN;
+		const prevEngine = process.env.AGY_ENGINE;
+		process.env.AGY_BIN = shim;
+		process.env.AGY_ENGINE = "acp";
+		__setHostForTests("omp");
+		__setThreadForTests({ isMainThread: false, threadId: 7 });
+		const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<void> | void>>();
+		const pi = new Proxy(
+			{
+				pi: {},
+				registerProvider: () => {},
+				registerTool: () => {},
+				registerCommand: () => {},
+				registerMessageRenderer: () => {},
+				getAllTools: () => [],
+				getActiveTools: () => [],
+				getCommands: () => [],
+				on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<void> | void) => {
+					const list = handlers.get(name) ?? [];
+					list.push(fn);
+					handlers.set(name, list);
+				},
+			},
+			{
+				get(target, prop, receiver) {
+					if (prop in target) return Reflect.get(target, prop, receiver);
+					return () => {};
+				},
+			},
+		) as unknown as ExtensionAPI;
+		try {
+			await extensionFactory(pi);
+			const prewarmStartLines = fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, "utf8").split("\n").filter(Boolean) : [];
+			for (const fn of handlers.get("session_start") ?? []) {
+				await fn({}, { cwd: ws, hasUI: false, model: { provider: "antigravity" }, sessionManager: { getSessionId: () => "sid-worker", getEntries: () => [] } });
+			}
+			await new Promise((r) => setTimeout(r, 50));
+			const afterLines = fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, "utf8").split("\n").filter(Boolean) : [];
+			const acpSpawns = afterLines.slice(prewarmStartLines.length).filter((line) => line.startsWith("acp"));
+			expect(acpSpawns).toEqual([]);
+		} finally {
+			for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, { cwd: ws, hasUI: false });
+			homedirSpy.mockRestore();
+			if (prevBin === undefined) delete process.env.AGY_BIN;
+			else process.env.AGY_BIN = prevBin;
+			if (prevEngine === undefined) delete process.env.AGY_ENGINE;
+			else process.env.AGY_ENGINE = prevEngine;
 		}
 	});
 });

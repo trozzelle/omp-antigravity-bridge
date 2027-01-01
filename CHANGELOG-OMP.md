@@ -4,7 +4,8 @@ Changes this fork carries on top of upstream `@estebanforge/pi-antigravity-bridg
 
 ## Unreleased
 
-- omp: forward foreign nested-completion route metadata through OMP's oneshot wrapper so nested ephemeral calls on ACP isolate instead of preempting a parked parent turn (runtime, oneshot)
+- omp: forward foreign nested-completion route metadata through OMP's oneshot wrapper (and bypass `OneshotDriver` while a `stream-json` parent turn is parked) so nested ephemeral calls isolate on both engines instead of preempting or running unsealed (runtime, oneshot)
+- omp: skip ACP `session_start` prewarm in OMP worker-thread subagent realms and fail-closed read-only/plan/unready-gate sessions (acp, runtime)
 - omp: tested with OMP 19.9.1 and agy 1.6.7; CI installs OMP 19.9.1 (packaging, docs)
 
 ## v1.24.7-omp.1 - 2026-12-29

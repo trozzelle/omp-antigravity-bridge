@@ -56,7 +56,10 @@ export function createOmpOneshots(
 	const side = deps.engine === "acp" || isolatedHome ? createSideReads(deps) : undefined;
 	return {
 		streamSimple: (model, context, options, route) =>
-			side?.tryStream(model, context, options) ?? (stream?.streamSimple ?? fallback)(model, context, options, route),
+			side?.tryStream(model, context, options) ??
+			(route?.foreign === true && deps.hasPendingPark?.()
+				? fallback
+				: (stream?.streamSimple ?? fallback))(model, context, options, route),
 		async close() {
 			await Promise.all([side?.close(), stream?.close()]);
 		},

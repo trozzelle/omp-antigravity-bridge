@@ -25,6 +25,10 @@ export interface SideReadDeps extends OneshotProviderDeps {
 	/** Effective approval gate coverage (matches realm.approvalGateTools when
 	 *  the approval gate is active, otherwise live config). */
 	gateTools?: () => "changes" | "all";
+	/** True while the parent session holds a pending bridge park, so foreign
+	 *  nested completions on stream-json bypass OneshotDriver into the parent
+	 *  provider's sealed isolated lane (issue #92). */
+	hasPendingPark?: () => boolean;
 }
 
 export interface SideReads {
